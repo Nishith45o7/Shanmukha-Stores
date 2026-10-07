@@ -305,31 +305,36 @@
     }
 
     .admin-sidebar:hover .sidebar-foot button {
-      font-size: 12px;
+      font-size: 13.5px;
     }
 
     .sidebar-foot {
       width: 100%;
-      padding-top: 8px;
+      padding-top: 10px;
       border-top: 1px solid var(--line-soft);
     }
 
     .sidebar-foot button {
       width: 100%;
-      min-height: 42px;
+      min-height: 44px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
       border-radius: 12px;
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      background: transparent;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.04);
       color: var(--sidebar-text);
-      font-size: 12px;
+      font-size: 13.5px;
       font-weight: 700;
       transition: all var(--ease);
+      cursor: pointer;
     }
 
     .sidebar-foot button:hover {
       color: #fff;
-      border-color: rgba(255, 255, 255, 0.2);
-      background: rgba(255, 255, 255, 0.05);
+      border-color: rgba(235, 87, 87, 0.5);
+      background: rgba(235, 87, 87, 0.15);
     }
 
     .admin-main {
@@ -1604,7 +1609,12 @@
           </button>
         </div>
         <div class="sidebar-foot">
-          <form action="/auth/logout" method="POST"><button type="submit">Sign Out</button></form>
+          <form action="/auth/logout" method="POST">
+            <button type="submit">
+              <span style="font-size: 15px;">🚪</span>
+              <span>Sign Out</span>
+            </button>
+          </form>
         </div>
         <div class="sidebar-resizer" id="sidebarResizer"></div>
     </aside>

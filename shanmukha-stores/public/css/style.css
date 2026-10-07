@@ -416,10 +416,10 @@ body {
 .dropdown-menu button {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 11px 18px;
-  font-size: 13.5px;
-  font-weight: 400;
+  gap: 12px;
+  padding: 12px 18px;
+  font-size: 14px;
+  font-weight: 500;
   color: var(--gray-700);
   width: 100%;
   text-align: left;
@@ -433,14 +433,37 @@ body {
   color: var(--black);
 }
 
-.logout-btn {
-  color: var(--red) !important;
+.dropdown-menu .logout-form {
+  margin: 0;
+  padding: 4px 0 0 0;
   border-top: 1px solid var(--border);
+}
+
+.logout-btn {
+  display: flex !important;
+  align-items: center !important;
+  gap: 12px !important;
+  width: 100% !important;
+  padding: 13px 18px !important;
+  font-size: 14.5px !important;
+  font-weight: 600 !important;
+  color: #c0392b !important;
+  background: transparent !important;
+  border: none !important;
   border-bottom: none !important;
+  cursor: pointer !important;
+  transition: all 0.2s ease !important;
 }
 
 .logout-btn:hover {
-  background: var(--red-soft) !important;
+  background: #fff0ee !important;
+  color: #a93226 !important;
+  padding-left: 22px !important;
+}
+
+.logout-btn .logout-icon {
+  font-size: 16px;
+  line-height: 1;
 }
 
 /* Mobile menu */
@@ -494,6 +517,77 @@ body {
   }
 }
 
+/* Mobile Nav User Card */
+.mobile-user-header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  background: linear-gradient(135deg, rgba(28, 74, 48, 0.08) 0%, rgba(212, 175, 55, 0.08) 100%);
+  border: 1px solid rgba(28, 74, 48, 0.14);
+  border-radius: var(--radius, 14px);
+  margin-bottom: 12px;
+}
+
+.mobile-user-avatar {
+  width: 48px;
+  height: 48px;
+  min-width: 48px;
+  border-radius: 50%;
+  background: var(--emerald, #1c4a30);
+  border: 2px solid var(--gold, #d4af37);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.1);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mobile-user-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+}
+
+.mobile-user-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: hidden;
+}
+
+.mobile-user-greet {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--gray-500, #6b7280);
+}
+
+.mobile-user-name {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--emerald, #1c4a30);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mobile-user-badge {
+  display: inline-block;
+  align-self: flex-start;
+  margin-top: 3px;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: #fff;
+  background: var(--emerald, #1c4a30);
+  border-radius: 99px;
+}
+
 .mobile-nav a {
   font-size: 18px;
   font-weight: 500;
@@ -505,6 +599,46 @@ body {
 .mobile-nav a:hover {
   color: var(--green-mid);
   padding-left: 8px;
+}
+
+.mobile-logout-form {
+  width: 100%;
+  margin-top: 16px;
+  padding-top: 8px;
+}
+
+.mobile-logout-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 14px 20px;
+  font-size: 16.5px;
+  font-weight: 600;
+  color: #c0392b;
+  background: #fff0ee;
+  border: 1.5px solid rgba(192, 57, 43, 0.25);
+  border-radius: var(--radius, 12px);
+  cursor: pointer;
+  transition: var(--transition, all 0.25s ease);
+  text-align: center;
+  box-shadow: 0 2px 8px rgba(192, 57, 43, 0.08);
+}
+
+.mobile-logout-btn:hover,
+.mobile-logout-btn:active {
+  background: #fde2df;
+  color: #a93226;
+  border-color: rgba(192, 57, 43, 0.45);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(192, 57, 43, 0.15);
+}
+
+.mobile-logout-btn .logout-icon {
+  font-size: 18px;
+  line-height: 1;
 }
 
 /* ── HERO ── */
@@ -3287,16 +3421,13 @@ body:has(.order-success-card) #swiggyFloatingCart,
     white-space: nowrap;
   }
 
-  .profile-name, .dropdown-arrow {
-    display: none;
-  }
-
-  .profile-btn {
-    padding: 4px;
+  /* In mobile view, hide profile dropdown from top nav bar; all options live in hamburger menu */
+  .profile-dropdown {
+    display: none !important;
   }
 
   .nav-links, .auth-links {
-    display: none;
+    display: none !important;
   }
 
   .hamburger {

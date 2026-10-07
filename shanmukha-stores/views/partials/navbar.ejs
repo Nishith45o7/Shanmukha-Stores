@@ -35,7 +35,7 @@
         <link rel="preload" as="image" href="<%= product.image %>" fetchpriority="high">
     <% } %>
 
-    <link rel="stylesheet" href="/css/style.css?v=16">
+    <link rel="stylesheet" href="/css/style.css?v=17">
     <script src="/js/perf-utils.js" defer></script>
 </head>
 
@@ -239,8 +239,11 @@
                                                     <%= user.role==='admin' ? '⚙️ Admin Dashboard' : '🧰 Staff Panel' %>
                                                 </a>
                                                 <% } %>
-                                                    <form action="/auth/logout" method="POST">
-                                                        <button type="submit" class="logout-btn">🚪 Logout</button>
+                                                    <form action="/auth/logout" method="POST" class="logout-form">
+                                                        <button type="submit" class="logout-btn">
+                                                            <span class="logout-icon">🚪</span>
+                                                            <span>Logout</span>
+                                                        </button>
                                                     </form>
                                         </div>
                                     </div>
@@ -263,6 +266,24 @@
 
                     <!-- Mobile Nav -->
                     <div class="mobile-nav" id="mobileNav">
+                        <% if (typeof user !=='undefined' && user) { %>
+                            <!-- Profile Info in Mobile Menu -->
+                            <div class="mobile-user-header">
+                                <div class="mobile-user-avatar">
+                                    <img src="<%= user.profile_image || defaultProfileImage %>"
+                                        alt="Profile" class="mobile-user-avatar-img"
+                                        onerror="this.onerror=null;this.src='<%= defaultProfileImage %>';">
+                                </div>
+                                <div class="mobile-user-meta">
+                                    <span class="mobile-user-greet">Signed In As</span>
+                                    <strong class="mobile-user-name"><%= user.name || 'My Account' %></strong>
+                                    <% if (user.role==='admin' || user.role==='staff' ) { %>
+                                        <span class="mobile-user-badge"><%= user.role==='admin' ? '⚙️ Admin' : '🧰 Staff' %></span>
+                                    <% } %>
+                                </div>
+                            </div>
+                        <% } %>
+
                         <a href="/">🏠 Home</a>
                         <a href="/products">🛒 Shop All Products</a>
                         <a href="/collections">🏷️ Collections</a>
@@ -273,23 +294,25 @@
                                     0) {
                                     %>(<%= wishlistCount %>)<% } %></a>
                             <div style="border-top: 1px solid var(--border); margin: 8px 0;"></div>
+                            <a href="/profile">👤 My Profile</a>
                             <a href="/orders">📦 My Orders</a>
                             <a href="/addresses">📍 Saved Addresses</a>
-                            <a href="/profile">👤 My Profile</a>
-                            <% if (user.role==='admin' || user.role==='staff' ) { %><a
-                                    href="<%= user.role === 'admin' ? '/admin/dashboard' : '/staff/dashboard' %>">
+                            <% if (user.role==='admin' || user.role==='staff' ) { %>
+                                <a href="<%= user.role === 'admin' ? '/admin/dashboard' : '/staff/dashboard' %>">
                                     <%= user.role==='admin' ? '⚙️ Admin Dashboard' : '🧰 Staff Panel' %>
                                 </a>
-                                <% } %>
-                                    <form action="/auth/logout" method="POST" class="mobile-logout-form">
-                                        <button type="submit" class="mobile-logout-btn">
-                                            🚪 Logout
-                                        </button>
-                                    </form>
-                                    <% } else { %>
-                                        <a href="/auth/login">Login</a>
-                                        <a href="/auth/register">Sign Up</a>
-                                        <% } %>
+                            <% } %>
+                            <form action="/auth/logout" method="POST" class="mobile-logout-form">
+                                <button type="submit" class="mobile-logout-btn">
+                                    <span class="logout-icon">🚪</span>
+                                    <span>Logout</span>
+                                </button>
+                            </form>
+                        <% } else { %>
+                            <div style="border-top: 1px solid var(--border); margin: 8px 0;"></div>
+                            <a href="/auth/login">🔑 Login</a>
+                            <a href="/auth/register">✍️ Sign Up</a>
+                        <% } %>
                     </div>
 
                     <script>
