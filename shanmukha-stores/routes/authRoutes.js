@@ -1,4 +1,5 @@
 const express = require("express");
+const crypto = require("crypto");
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
 let OAuth2Client = null;
@@ -28,6 +29,37 @@ const parseLocalCart = (raw) => {
 };
 
 const router = express.Router();
+
+const sanitizeReturnUrl = (url) => {
+  if (typeof url !== "string") return "/";
+  const trimmed = url.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+    return "/";
+  }
+  return trimmed;
+};
+
+const establishAuthenticatedSession = (req, user) => {
+  return new Promise((resolve, reject) => {
+    const guestCart = req.session ? req.session.guestCart : null;
+    const appliedCouponCode = req.session ? req.session.appliedCouponCode : null;
+    const returnTo = req.session ? req.session.returnTo : null;
+
+    req.session.regenerate((err) => {
+      if (err) return reject(err);
+      req.session.csrfToken = crypto.randomBytes(32).toString("hex");
+      req.session.user = {
+        id: user.id,
+        name: user.full_name || user.name,
+        role: user.role || "user",
+        profile_image: user.profile_image || null,
+      };
+      if (guestCart) req.session.guestCart = guestCart;
+      if (appliedCouponCode) req.session.appliedCouponCode = appliedCouponCode;
+      resolve({ returnTo });
+    });
+  });
+};
 
 /* ===============================
    GET LOGIN PAGE
@@ -141,24 +173,24 @@ router.post("/register", authLimiter, async (req, res) => {
     }
 
     const newUserId = insertResult.rows[0].id;
-    req.session.user = {
+    const newUser = {
       id: newUserId,
-      name: full_name,
+      full_name,
       role: "user",
       profile_image: null,
     };
+    const { returnTo } = await establishAuthenticatedSession(req, newUser);
 
     // Merge any items added by guest into the user's permanent cart
     const localCartItems = parseLocalCart(req.body.local_cart);
     await mergeGuestCart(req, newUserId, pool, localCartItems);
 
-    const redirectUrl = (req.session && req.session.returnTo) ? req.session.returnTo : "/";
-    if (req.session) delete req.session.returnTo;
+    const redirectUrl = returnTo ? sanitizeReturnUrl(returnTo) : "/";
     await saveSession(req);
     res.redirect(redirectUrl);
   } catch (err) {
     console.error("Register error:", err.message);
-    res.redirect("/auth/register?error=" + encodeURIComponent(err.message));
+    res.redirect("/auth/register?error=" + encodeURIComponent("Registration failed. Please try again."));
   }
 });
 
@@ -176,7 +208,7 @@ router.post("/login", authLimiter, async (req, res) => {
 
     const result = await pool.query("SELECT * FROM users WHERE email = $1 OR phone = $1", [login_id]);
     if (result.rows.length === 0) {
-      return res.redirect("/auth/login?error=No account found with this email/mobile");
+      return res.redirect("/auth/login?error=Invalid email/mobile or password");
     }
 
     const user = result.rows[0];
@@ -185,17 +217,16 @@ router.post("/login", authLimiter, async (req, res) => {
       return res.redirect("/auth/login?error=Your account has been blocked");
     }
 
-    const isMatch = await bcrypt.compare(password, user.password);
-    if (!isMatch) {
-      return res.redirect("/auth/login?error=Incorrect password");
+    if (!user.password) {
+      return res.redirect("/auth/login?error=Please sign in with Google or reset your password");
     }
 
-    req.session.user = {
-      id: user.id,
-      name: user.full_name,
-      role: user.role || "user",
-      profile_image: user.profile_image || null,
-    };
+    const isMatch = await bcrypt.compare(password, user.password);
+    if (!isMatch) {
+      return res.redirect("/auth/login?error=Invalid email/mobile or password");
+    }
+
+    const { returnTo } = await establishAuthenticatedSession(req, user);
 
     // Merge any items added by guest into the user's permanent cart
     const localCartItems = parseLocalCart(req.body.local_cart);
@@ -217,13 +248,11 @@ router.post("/login", authLimiter, async (req, res) => {
       );
     }
 
-    const returnTo = req.session ? req.session.returnTo : null;
-    if (req.session) delete req.session.returnTo;
     await saveSession(req);
 
     let redirectUrl = "/";
     if (returnTo) {
-      redirectUrl = returnTo;
+      redirectUrl = sanitizeReturnUrl(returnTo);
     } else if (user.role === "admin") {
       redirectUrl = "/admin/dashboard";
     } else if (user.role === "staff") {
@@ -266,12 +295,7 @@ router.post("/login-otp", authLimiter, async (req, res) => {
       return res.redirect("/auth/login?error=" + encodeURIComponent(otpErr.message || "Invalid OTP"));
     }
 
-    req.session.user = {
-      id: user.id,
-      name: user.full_name,
-      role: user.role || "user",
-      profile_image: user.profile_image || null,
-    };
+    const { returnTo } = await establishAuthenticatedSession(req, user);
 
     // Merge any items added by guest into the user's permanent cart
     const localCartItems = parseLocalCart(req.body.local_cart);
@@ -294,13 +318,11 @@ router.post("/login-otp", authLimiter, async (req, res) => {
       );
     }
 
-    const returnTo = req.session ? req.session.returnTo : null;
-    if (req.session) delete req.session.returnTo;
     await saveSession(req);
 
     let redirectUrl = "/";
     if (returnTo) {
-      redirectUrl = returnTo;
+      redirectUrl = sanitizeReturnUrl(returnTo);
     } else if (user.role === "admin") {
       redirectUrl = "/admin/dashboard";
     } else if (user.role === "staff") {
@@ -344,7 +366,6 @@ const handleLogout = async (req, res) => {
 };
 
 router.post("/logout", handleLogout);
-router.get("/logout", handleLogout);
 
 /* ===============================
    FORGOT PASSWORD
@@ -413,7 +434,12 @@ router.get("/reset-password", async (req, res) => {
       return res.redirect("/auth/forgot-password?error=Invalid reset token");
     }
 
-    const secret = `${process.env.JWT_SECRET || ""}${userResult.rows[0].password}`;
+    const baseSecret = process.env.JWT_SECRET;
+    if (!baseSecret || !userResult.rows[0].password) {
+      return res.redirect("/auth/forgot-password?error=Invalid or expired reset token");
+    }
+
+    const secret = `${baseSecret}${userResult.rows[0].password}`;
     jwt.verify(token, secret);
 
     return res.render("auth/reset-password", {
@@ -448,7 +474,12 @@ router.post("/reset-password", authLimiter, async (req, res) => {
       return res.redirect("/auth/forgot-password?error=Invalid reset token");
     }
 
-    const secret = `${process.env.JWT_SECRET || ""}${userResult.rows[0].password}`;
+    const baseSecret = process.env.JWT_SECRET;
+    if (!baseSecret || !userResult.rows[0].password) {
+      return res.redirect("/auth/forgot-password?error=Invalid or expired reset token");
+    }
+
+    const secret = `${baseSecret}${userResult.rows[0].password}`;
     const verified = jwt.verify(token, secret);
     if (!verified || verified.purpose !== "reset") {
       return res.redirect("/auth/forgot-password?error=Invalid reset token");
@@ -701,6 +732,7 @@ router.post("/google", authLimiter, async (req, res) => {
         });
       }
 
+      req.session.csrfToken = crypto.randomBytes(32).toString("hex");
       req.session.user = {
         id: user.id,
         name: user.full_name,
@@ -761,15 +793,24 @@ router.post("/google", authLimiter, async (req, res) => {
 });
 
 // GET /auth/google - Direct navigation to Google's OAuth consent screen
-router.get("/google", (req, res) => {
-  const clientId = process.env.GOOGLE_CLIENT_ID || "your_google_client_id";
+router.get("/google", async (req, res) => {
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  if (!clientId || clientId === "your_google_client_id") {
+    return res.redirect("/auth/login?error=" + encodeURIComponent("Google Sign-In is not configured."));
+  }
   const callbackUrl = process.env.GOOGLE_CALLBACK_URL || `${req.protocol}://${req.get("host")}/auth/google/callback`;
+  const state = crypto.randomBytes(24).toString("hex");
+  if (req.session) {
+    req.session.oauthState = state;
+    await saveSession(req);
+  }
 
   const googleAuthUrl = `https://accounts.google.com/o/oauth2/v2/auth?` +
     `client_id=${encodeURIComponent(clientId)}` +
     `&redirect_uri=${encodeURIComponent(callbackUrl)}` +
     `&response_type=code` +
     `&scope=${encodeURIComponent("openid email profile")}` +
+    `&state=${encodeURIComponent(state)}` +
     `&access_type=offline` +
     `&prompt=select_account`;
 
@@ -779,7 +820,13 @@ router.get("/google", (req, res) => {
 // GET /auth/google/callback - Fallback redirect callback handler
 router.get("/google/callback", async (req, res) => {
   try {
-    const { code, error } = req.query;
+    const { code, error, state } = req.query;
+    const expectedState = req.session ? req.session.oauthState : null;
+    if (req.session) delete req.session.oauthState;
+
+    if (!state || !expectedState || state !== expectedState) {
+      return res.redirect("/auth/login?error=" + encodeURIComponent("Invalid OAuth state. Please try again."));
+    }
     if (error || !code) {
       return res.redirect("/auth/login?error=" + encodeURIComponent(error || "Google login was cancelled."));
     }
@@ -807,6 +854,9 @@ router.get("/google/callback", async (req, res) => {
 
     if (!payload || !payload.email) {
       return res.redirect("/auth/login?error=" + encodeURIComponent("Could not retrieve email from Google."));
+    }
+    if (!payload.email_verified) {
+      return res.redirect("/auth/login?error=" + encodeURIComponent("Your Google email address is unverified."));
     }
 
     const googleId = payload.sub;
@@ -853,7 +903,9 @@ router.get("/google/callback", async (req, res) => {
     req.session.regenerate(async (err) => {
       if (err) {
         console.error("Session regeneration error in callback:", err);
+        return res.redirect("/auth/login?error=" + encodeURIComponent("Failed to establish secure session."));
       }
+      req.session.csrfToken = crypto.randomBytes(32).toString("hex");
       req.session.user = {
         id: user.id,
         name: user.full_name,
@@ -863,11 +915,11 @@ router.get("/google/callback", async (req, res) => {
 
       if (guestCart) req.session.guestCart = guestCart;
       if (appliedCouponCode) req.session.appliedCouponCode = appliedCouponCode;
-      await mergeGuestCart(req, user.id);
+      await mergeGuestCart(req, user.id, pool);
 
       let redirectUrl = "/";
       if (returnTo) {
-        redirectUrl = returnTo;
+        redirectUrl = sanitizeReturnUrl(returnTo);
       } else if (user.role === "admin") {
         redirectUrl = "/admin/dashboard";
       } else if (user.role === "staff") {

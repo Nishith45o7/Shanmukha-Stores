@@ -98,7 +98,10 @@
         function handlePopupClick(e, targetUrl) {
             if (e.target.id === 'popupAdCloseBtn') return; // Don't navigate if clicking the close button
             if (targetUrl && targetUrl !== 'undefined') {
-                window.location.href = targetUrl;
+                const trimmed = String(targetUrl).trim();
+                if ((trimmed.startsWith('/') && !trimmed.startsWith('//')) || /^https?:\/\//i.test(trimmed)) {
+                    window.location.href = trimmed;
+                }
             }
         }
 

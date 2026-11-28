@@ -43,7 +43,7 @@ router.get("/", requireAuth, async (req, res) => {
     });
   } catch (err) {
     console.error("Profile error:", err);
-    res.status(500).send("Profile error: " + err.message);
+    res.status(500).send("Unable to load profile.");
   }
 });
 
@@ -101,7 +101,7 @@ router.post(
   [
     body("current_password").notEmpty().withMessage("Current password is required"),
     body("new_password")
-      .isLength({ min: 6 }).withMessage("New password must be at least 6 characters")
+      .isLength({ min: 8 }).withMessage("New password must be at least 8 characters")
       .matches(/[A-Z]/).withMessage("Must contain an uppercase letter")
       .matches(/[0-9]/).withMessage("Must contain a number"),
     body("confirm_password").custom((val, { req }) => {
@@ -154,40 +154,45 @@ if (!fs.existsSync(profileUploadDir)) {
     fs.mkdirSync(profileUploadDir, { recursive: true });
   } catch (e) {}
 }
+const ALLOWED_PROFILE_MIMES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 }, // 5MB
   fileFilter: (req, file, cb) => {
-    if (file.mimetype.startsWith("image/")) return cb(null, true);
-    cb(new Error("Only image files are allowed"));
+    if (ALLOWED_PROFILE_MIMES.has(file.mimetype)) return cb(null, true);
+    cb(new Error("Only JPEG, PNG, or WebP images are allowed"));
   }
 });
 
 const { saveUploadedBuffer } = require("../utils/imageUtils");
+const { verifyCsrf } = require("../middleware/csrfMiddleware");
 
 // ============================================================
 // POST UPLOAD PROFILE IMAGE (AJAX)
 // ============================================================
-router.post("/upload-image", requireAuth, upload.single("profile_image_file"), async (req, res) => {
+router.post("/upload-image", requireAuth, upload.single("profile_image_file"), verifyCsrf, async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ success: false, error: "No image file provided" });
-
-    const userId = req.session.user.id;
-    const ext = path.extname(req.file.originalname) || ".jpg";
-    const filename = `profile_${userId}_${Date.now()}${ext}`;
-
-    let buffer = req.file.buffer;
-    let mimeType = req.file.mimetype || "image/jpeg";
-    if (sharp) {
-      try {
-        buffer = await sharp(req.file.buffer)
-          .resize(200, 200, { fit: "cover" })
-          .toBuffer();
-      } catch (sharpErr) {
-        console.warn("Profile sharp resize error:", sharpErr.message);
-      }
+    if (!sharp) {
+      return res.status(500).json({ success: false, error: "Image processing is unavailable" });
     }
 
+    const userId = req.session.user.id;
+    const filename = `profile_${userId}_${Date.now()}.webp`;
+
+    let buffer;
+    try {
+      buffer = await sharp(req.file.buffer)
+        .rotate()
+        .resize(200, 200, { fit: "cover" })
+        .webp({ quality: 85 })
+        .toBuffer();
+    } catch (sharpErr) {
+      console.warn("Profile sharp resize error:", sharpErr.message);
+      return res.status(400).json({ success: false, error: "Invalid image file" });
+    }
+
+    const mimeType = "image/webp";
     const imageUrl = `/uploads/profiles/${filename}`;
     await saveUploadedBuffer(imageUrl, buffer, mimeType, profileUploadDir, filename);
 
@@ -197,7 +202,7 @@ router.post("/upload-image", requireAuth, upload.single("profile_image_file"), a
     res.json({ success: true, url: imageUrl });
   } catch (err) {
     console.error("Profile image upload error:", err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: "Failed to upload profile image" });
   }
 });
 

@@ -270,7 +270,7 @@
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <script>
     // Data from Backend
-    const chartsData = <%- JSON.stringify(typeof chartsData !== 'undefined' ? chartsData : { revenueByDay: [], revenueByCategory: [], salesByCity: [] }) %>;
+    const chartsData = <%- JSON.stringify(typeof chartsData !== 'undefined' ? chartsData : { revenueByDay: [], revenueByCategory: [], salesByCity: [] }).replace(/</g, '\\u003c') %>;
     
     Chart.defaults.font.family = "'Plus Jakarta Sans', sans-serif";
     Chart.defaults.color = "#737373";

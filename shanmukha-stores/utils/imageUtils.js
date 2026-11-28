@@ -69,17 +69,31 @@ async function saveUploadedBuffer(relativePath, buffer, mimeType, uploadDir, fil
  * @param {Buffer} buffer - The image data as a buffer.
  * @param {string} uploadDir - The directory to save the file in.
  * @param {string} filenameBase - The base filename (without extension).
+ * @param {Object} [options] - Optional resize and quality settings.
+ * @param {number} [options.maxWidth] - Maximum output width (preserves aspect ratio).
+ * @param {number} [options.maxHeight] - Maximum output height (preserves aspect ratio).
+ * @param {number} [options.quality=80] - WebP quality (1-100).
  * @returns {Promise<string>} - The relative path to the saved image file.
  */
-async function processImageToWebP(buffer, uploadDir, filenameBase) {
+async function processImageToWebP(buffer, uploadDir, filenameBase, options = {}) {
     let finalBuffer = buffer;
     let filename = `${filenameBase}.webp`;
     let mimeType = 'image/webp';
 
     if (sharp) {
         try {
-            finalBuffer = await sharp(buffer)
-                .webp({ quality: 80 })
+            const { maxWidth, maxHeight, quality = 80 } = options;
+            let pipeline = sharp(buffer).rotate();
+            if (maxWidth || maxHeight) {
+                pipeline = pipeline.resize({
+                    width: maxWidth || undefined,
+                    height: maxHeight || undefined,
+                    fit: 'inside',
+                    withoutEnlargement: true,
+                });
+            }
+            finalBuffer = await pipeline
+                .webp({ quality })
                 .toBuffer();
         } catch (sharpErr) {
             console.warn('Sharp compression failed, falling back to raw buffer:', sharpErr.message);
@@ -100,9 +114,10 @@ async function processImageToWebP(buffer, uploadDir, filenameBase) {
  * @param {Object} file - The multer file object.
  * @param {string} uploadDir - The directory to save the file in.
  * @param {string} filenameBase - The base filename (without extension).
+ * @param {Object} [options] - Optional image processing settings passed to processImageToWebP.
  * @returns {Promise<string>} - The relative path to the saved media file.
  */
-async function processMediaFile(file, uploadDir, filenameBase) {
+async function processMediaFile(file, uploadDir, filenameBase, options = {}) {
     const isVideo = file.mimetype && file.mimetype.startsWith('video/');
     
     if (isVideo) {
@@ -112,7 +127,7 @@ async function processMediaFile(file, uploadDir, filenameBase) {
         const relativePath = getRelativeUploadPath(uploadDir, filename);
         return await saveUploadedBuffer(relativePath, file.buffer, mimeType, uploadDir, filename);
     } else {
-        return await processImageToWebP(file.buffer, uploadDir, filenameBase);
+        return await processImageToWebP(file.buffer, uploadDir, filenameBase, options);
     }
 }
 

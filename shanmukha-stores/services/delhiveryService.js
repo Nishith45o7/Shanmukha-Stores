@@ -2,7 +2,6 @@ const https = require('https');
 const pool = require('../config/db');
 const { parseWeightToKg } = require('../utils/weightUtils');
 
-const DEFAULT_TOKEN = 'db87a430be6265eaa629935fac6fcb454306e3da';
 const DEFAULT_WAREHOUSE = 'Shanmukha_Stores_Vijayawada';
 const BASE_HOST = 'track.delhivery.com';
 
@@ -17,13 +16,13 @@ async function getDelhiveryConfig() {
     const map = {};
     res.rows.forEach(r => map[r.setting_key] = r.setting_value);
     return {
-      token: map.delhivery_api_token || process.env.DELHIVERY_API_TOKEN || DEFAULT_TOKEN,
+      token: map.delhivery_api_token || process.env.DELHIVERY_API_TOKEN || '',
       warehouse: map.delhivery_warehouse_name || process.env.DELHIVERY_WAREHOUSE_NAME || DEFAULT_WAREHOUSE,
       enabled: map.delhivery_enabled !== 'false'
     };
   } catch (e) {
     return {
-      token: process.env.DELHIVERY_API_TOKEN || DEFAULT_TOKEN,
+      token: process.env.DELHIVERY_API_TOKEN || '',
       warehouse: process.env.DELHIVERY_WAREHOUSE_NAME || DEFAULT_WAREHOUSE,
       enabled: true
     };
@@ -35,6 +34,9 @@ async function getDelhiveryConfig() {
  */
 function delhiveryApiRequest({ path, method = 'GET', data = null, headers = {}, token }) {
   return new Promise((resolve, reject) => {
+    if (!token) {
+      return reject(new Error('Delhivery API token is not configured.'));
+    }
     const defaultHeaders = {
       'Authorization': `Token ${token}`,
       'Accept': 'application/json'

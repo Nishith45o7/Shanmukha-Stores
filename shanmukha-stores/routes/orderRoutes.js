@@ -406,18 +406,15 @@ router.post("/place-whatsapp", requireAuth, async (req, res) => {
     });
 
     if (couponCode) {
-      try {
-        const couponState = await validateCouponForUser({ client, code: couponCode, subtotal: subtotalAmount, userId, cartItems: couponValidationItems, lock: true });
-        if (couponState.ok) {
-          appliedCoupon = couponState.coupon;
-          couponDiscount = couponState.discount;
-          totalAmount = Math.max(subtotalAmount - couponDiscount, 0);
-        } else {
-          req.session.appliedCouponCode = null;
-        }
-      } catch (e) {
+      const couponState = await validateCouponForUser({ client, code: couponCode, subtotal: subtotalAmount, userId, cartItems: couponValidationItems, lock: true });
+      if (!couponState.ok) {
+        await client.query("ROLLBACK");
         req.session.appliedCouponCode = null;
+        return res.json({ ok: false, error: couponState.error || "Invalid or expired coupon." });
       }
+      appliedCoupon = couponState.coupon;
+      couponDiscount = couponState.discount;
+      totalAmount = Math.max(subtotalAmount - couponDiscount, 0);
     }
 
     let finalAddressId = null;
@@ -506,25 +503,25 @@ router.post("/place-whatsapp", requireAuth, async (req, res) => {
       } else {
         await client.query("INSERT INTO order_items (order_id, product_id, quantity, price) VALUES ($1,$2,$3,$4)", [order.id, item.product_id, item.quantity, finalPrice]);
       }
-      await client.query("UPDATE products SET stock = stock - $1 WHERE id = $2", [item.quantity, item.product_id]);
+      const stockRes = await client.query(
+        "UPDATE products SET stock = stock - $1 WHERE id = $2 AND stock >= $1 RETURNING stock",
+        [item.quantity, item.product_id]
+      );
+      if (stockRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.json({ ok: false, error: `"${item.name}" does not have enough stock left.` });
+      }
     }
 
     if (appliedCoupon) {
-      await client.query("SAVEPOINT coupon_tracking");
-      try {
-        const couponColsResult = await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'coupons'");
-        const couponCols = new Set(couponColsResult.rows.map((r) => r.column_name));
-        if (couponCols.has("used_count")) await client.query("UPDATE coupons SET used_count = COALESCE(used_count, 0) + 1 WHERE id = $1", [appliedCoupon.id]);
-        const usageColsResult = await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'coupon_usages'");
-        const usageCols = new Set(usageColsResult.rows.map((r) => r.column_name));
-        const usagePayload = [["coupon_id", appliedCoupon.id], ["user_id", userId], ["order_id", order.id], ["discount_amount", couponDiscount]].filter(([col]) => usageCols.has(col));
-        if (usagePayload.length >= 3) {
-          await client.query(`INSERT INTO coupon_usages (${usagePayload.map(([c]) => c).join(", ")}) VALUES (${usagePayload.map((_, i) => `$${i + 1}`).join(", ")})`, usagePayload.map(([, v]) => v));
-        }
-        await client.query("RELEASE SAVEPOINT coupon_tracking");
-      } catch (e) {
-        await client.query("ROLLBACK TO SAVEPOINT coupon_tracking");
-        await client.query("RELEASE SAVEPOINT coupon_tracking");
+      const couponColsResult = await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'coupons'");
+      const couponCols = new Set(couponColsResult.rows.map((r) => r.column_name));
+      if (couponCols.has("used_count")) await client.query("UPDATE coupons SET used_count = COALESCE(used_count, 0) + 1 WHERE id = $1", [appliedCoupon.id]);
+      const usageColsResult = await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'coupon_usages'");
+      const usageCols = new Set(usageColsResult.rows.map((r) => r.column_name));
+      const usagePayload = [["coupon_id", appliedCoupon.id], ["user_id", userId], ["order_id", order.id], ["discount_amount", couponDiscount]].filter(([col]) => usageCols.has(col));
+      if (usagePayload.length >= 3) {
+        await client.query(`INSERT INTO coupon_usages (${usagePayload.map(([c]) => c).join(", ")}) VALUES (${usagePayload.map((_, i) => `$${i + 1}`).join(", ")})`, usagePayload.map(([, v]) => v));
       }
     }
 
@@ -681,30 +678,22 @@ router.post("/place", requireAuth, async (req, res, next) => {
     });
 
     if (couponCode) {
-      try {
-        const couponState = await validateCouponForUser({
-          client,
-          code: couponCode,
-          subtotal: subtotalAmount,
-          userId,
-          cartItems: couponValidationItems,
-          lock: true
-        });
-        if (!couponState.ok) {
-          await client.query("ROLLBACK");
-          req.session.appliedCouponCode = null;
-          return res.redirect(`/orders/checkout?error=${encodeURIComponent(couponState.error)}`);
-        }
-        appliedCoupon = couponState.coupon;
-        couponDiscount = couponState.discount;
-        totalAmount = Math.max(subtotalAmount - couponDiscount, 0);
-      } catch (couponErr) {
-        console.error("Coupon validation error during place order:", couponErr);
+      const couponState = await validateCouponForUser({
+        client,
+        code: couponCode,
+        subtotal: subtotalAmount,
+        userId,
+        cartItems: couponValidationItems,
+        lock: true
+      });
+      if (!couponState.ok) {
+        await client.query("ROLLBACK");
         req.session.appliedCouponCode = null;
-        appliedCoupon = null;
-        couponDiscount = 0;
-        totalAmount = subtotalAmount;
+        return res.redirect(`/orders/checkout?error=${encodeURIComponent(couponState.error)}`);
       }
+      appliedCoupon = couponState.coupon;
+      couponDiscount = couponState.discount;
+      totalAmount = Math.max(subtotalAmount - couponDiscount, 0);
     }
 
     // -- Resolve address --
@@ -790,9 +779,9 @@ router.post("/place", requireAuth, async (req, res, next) => {
       try {
         await paymentCircuitBreaker.executeWithResilience(async () => {
           await new Promise((resolve, reject) => {
-            if (notes && notes.includes('fail_payment')) {
+            if (process.env.NODE_ENV !== 'production' && notes && notes.includes('fail_payment')) {
               setTimeout(() => reject(new Error('Simulated Payment API Failure')), 500);
-            } else if (notes && notes.includes('timeout_payment')) {
+            } else if (process.env.NODE_ENV !== 'production' && notes && notes.includes('timeout_payment')) {
               setTimeout(resolve, 10000); // 10s delay to trigger timeout
             } else {
               setTimeout(resolve, 200);
@@ -882,54 +871,49 @@ router.post("/place", requireAuth, async (req, res, next) => {
         );
       }
 
-      // Deduct stock
-      await client.query(
-        "UPDATE products SET stock = stock - $1 WHERE id = $2",
+      // Deduct stock atomically to prevent overselling races
+      const stockRes = await client.query(
+        "UPDATE products SET stock = stock - $1 WHERE id = $2 AND stock >= $1 RETURNING stock",
         [item.quantity, item.product_id]
       );
+      if (stockRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.redirect(`/cart?error=${encodeURIComponent(`"${item.name}" no longer has enough stock. Please update your cart.`)}`);
+      }
     }
 
-    // -- Clear cart --
+    // -- Record coupon usage --
     if (appliedCoupon) {
-      await client.query("SAVEPOINT coupon_tracking");
-      try {
-        const couponColsResult = await client.query(
-          "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'coupons'"
+      const couponColsResult = await client.query(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'coupons'"
+      );
+      const couponCols = new Set(couponColsResult.rows.map((r) => r.column_name));
+      if (couponCols.has("used_count")) {
+        await client.query(
+          "UPDATE coupons SET used_count = COALESCE(used_count, 0) + 1 WHERE id = $1",
+          [appliedCoupon.id]
         );
-        const couponCols = new Set(couponColsResult.rows.map((r) => r.column_name));
-        if (couponCols.has("used_count")) {
-          await client.query(
-            "UPDATE coupons SET used_count = COALESCE(used_count, 0) + 1 WHERE id = $1",
-            [appliedCoupon.id]
-          );
-        }
+      }
 
-        const usageColsResult = await client.query(
-          "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'coupon_usages'"
+      const usageColsResult = await client.query(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'coupon_usages'"
+      );
+      const usageCols = new Set(usageColsResult.rows.map((r) => r.column_name));
+      const usagePayload = [
+        ["coupon_id", appliedCoupon.id],
+        ["user_id", userId],
+        ["order_id", order.id],
+        ["discount_amount", couponDiscount]
+      ].filter(([col]) => usageCols.has(col));
+
+      if (usagePayload.length >= 3) {
+        const usageColumnsSql = usagePayload.map(([col]) => col).join(", ");
+        const usageValues = usagePayload.map(([, val]) => val);
+        const usagePlaceholders = usagePayload.map((_, idx) => `$${idx + 1}`).join(", ");
+        await client.query(
+          `INSERT INTO coupon_usages (${usageColumnsSql}) VALUES (${usagePlaceholders})`,
+          usageValues
         );
-        const usageCols = new Set(usageColsResult.rows.map((r) => r.column_name));
-        const usagePayload = [
-          ["coupon_id", appliedCoupon.id],
-          ["user_id", userId],
-          ["order_id", order.id],
-          ["discount_amount", couponDiscount]
-        ].filter(([col]) => usageCols.has(col));
-
-        if (usagePayload.length >= 3) {
-          const usageColumnsSql = usagePayload.map(([col]) => col).join(", ");
-          const usageValues = usagePayload.map(([, val]) => val);
-          const usagePlaceholders = usagePayload.map((_, idx) => `$${idx + 1}`).join(", ");
-          await client.query(
-            `INSERT INTO coupon_usages (${usageColumnsSql}) VALUES (${usagePlaceholders})`,
-            usageValues
-          );
-        }
-
-        await client.query("RELEASE SAVEPOINT coupon_tracking");
-      } catch (couponTrackErr) {
-        await client.query("ROLLBACK TO SAVEPOINT coupon_tracking");
-        await client.query("RELEASE SAVEPOINT coupon_tracking");
-        console.error("Coupon tracking warning during place order:", couponTrackErr);
       }
     }
 
@@ -1027,9 +1011,6 @@ router.post("/place", requireAuth, async (req, res, next) => {
     const errMsg = String(err && err.message ? err.message : "");
     if (errMsg.includes("subtotal_amount") || errMsg.includes("coupon_discount") || errMsg.includes("address_snapshot")) {
       return res.redirect("/orders/checkout?error=Checkout is syncing updates. Please refresh and try again.");
-    }
-    if (errMsg) {
-      return res.redirect(`/orders/checkout?error=${encodeURIComponent(`Order failed: ${errMsg}`)}`);
     }
     res.redirect("/orders/checkout?error=Something went wrong. Please try again.");
   } finally {
@@ -1145,16 +1126,21 @@ router.get("/success/:id", requireAuth, async (req, res, next) => {
 });
 
 // ============================================================
-// GET DIRECT UPI PAY REDIRECT (For clickable links in WhatsApp/SMS)
+// GET DIRECT UPI PAY REDIRECT (Requires authenticated owner)
 // ============================================================
-router.get("/pay/:id", async (req, res, next) => {
+router.get("/pay/:id", requireAuth, async (req, res, next) => {
   try {
     const orderId = req.params.id;
-    const orderRes = await pool.query("SELECT id, total_amount, payment_status FROM orders WHERE id = $1", [orderId]);
+    const userId = req.session.user.id;
+    const role = req.session.user.role;
+    const orderRes = await pool.query("SELECT id, user_id, total_amount, payment_status FROM orders WHERE id = $1", [orderId]);
     if (orderRes.rows.length === 0) {
       return res.status(404).send("Order not found");
     }
     const order = orderRes.rows[0];
+    if (order.user_id !== userId && role !== "admin" && role !== "staff") {
+      return res.status(403).send("Unauthorized");
+    }
     const upiId = req.app.locals.settings?.merchant_upi_id || DEFAULT_UPI_ID;
     const storeName = req.app.locals.settings?.store_name || "Shanmukha Stores";
     const qrResult = await generateUpiQrCode({
@@ -1172,10 +1158,11 @@ router.get("/pay/:id", async (req, res, next) => {
 // ============================================================
 // POST WHATSAPP SCREENSHOT SUBMITTED / CONFIRMED
 // ============================================================
-router.post("/api/whatsapp-screenshot-submitted/:id", async (req, res) => {
+router.post("/api/whatsapp-screenshot-submitted/:id", requireAuth, async (req, res) => {
   try {
     const orderId = req.params.id;
-    const userId = req.session && req.session.user ? req.session.user.id : null;
+    const userId = req.session.user.id;
+    const role = req.session.user.role;
 
     const orderRes = await pool.query(
       "SELECT id, total_amount, status, payment_status, user_id FROM orders WHERE id = $1",
@@ -1186,7 +1173,7 @@ router.post("/api/whatsapp-screenshot-submitted/:id", async (req, res) => {
     }
 
     const order = orderRes.rows[0];
-    if (userId && order.user_id && order.user_id !== userId && req.session.user.role !== "admin" && req.session.user.role !== "staff") {
+    if (order.user_id !== userId && role !== "admin" && role !== "staff") {
       return res.status(403).json({ ok: false, error: "Unauthorized" });
     }
 
@@ -1213,7 +1200,7 @@ router.post("/api/whatsapp-screenshot-submitted/:id", async (req, res) => {
     return res.json({ ok: true, message: "Order payment confirmed successfully" });
   } catch (err) {
     console.error("Screenshot confirm error:", err);
-    return res.status(500).json({ ok: false, error: err.message });
+    return res.status(500).json({ ok: false, error: "Unable to confirm payment status" });
   }
 });
 

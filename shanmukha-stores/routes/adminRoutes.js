@@ -14,6 +14,17 @@ const {
 } = require('../utils/weightUtils');
 const { processImageToWebP, processMediaFile } = require('../utils/imageUtils');
 const { createShipmentForOrder, getPackingSlip, trackShipment } = require('../services/delhiveryService');
+const { verifyCsrf } = require('../middleware/csrfMiddleware');
+
+const VALID_ORDER_STATUSES = new Set(['Pending', 'Confirmed', 'Processing', 'Shipped', 'Delivered', 'Cancelled']);
+const VALID_RETURN_STATUSES = new Set(['Pending', 'Approved', 'Rejected', 'Refunded']);
+const ALLOWED_SETTING_KEYS = new Set([
+    'store_name', 'store_tagline', 'store_email', 'store_phone', 'store_address',
+    'currency_code', 'currency_symbol', 'policy_privacy', 'policy_terms', 'policy_refund',
+    'social_whatsapp', 'merchant_upi_id', 'social_instagram', 'seo_title', 'seo_description',
+    'marquee_active', 'marquee_text', 'marquee_speed', 'maintenance_mode',
+    'qr_code_image', 'delhivery_enabled', 'delhivery_warehouse_name'
+]);
 
 const qrCodeUploadDir = path.join(__dirname, '..', 'public', 'uploads');
 try {
@@ -47,27 +58,31 @@ const qrCodeImageUpload = multer({
 });
 const productUploadDir = path.join(__dirname, '..', 'public', 'uploads', 'products');
 
+const ALLOWED_PRODUCT_MIMES = new Set([
+    'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'video/mp4', 'video/webm'
+]);
+
 const productImageUpload = multer({
     storage: multer.memoryStorage(),
-    limits: { files: 25, fileSize: 50 * 1024 * 1024 }, // 50MB
+    limits: { files: 15, fileSize: 20 * 1024 * 1024 }, // 20MB per file, max 15 files
     fileFilter: (_req, file, cb) => {
-        const mime = String(file.mimetype || '');
-        if (mime.startsWith('image/') || mime.startsWith('video/')) return cb(null, true);
-        cb(new Error('Only image and video files are allowed'));
+        const mime = String(file.mimetype || '').toLowerCase();
+        if (ALLOWED_PRODUCT_MIMES.has(mime)) return cb(null, true);
+        cb(new Error('Only JPEG, PNG, WebP, GIF images and MP4/WebM videos are allowed'));
     }
 });
 
 const addProductUploadMiddleware = (req, res, next) => {
-    productImageUpload.array('product_images', 25)(req, res, (err) => {
+    productImageUpload.array('product_images', 15)(req, res, (err) => {
         if (err) return res.redirect('/admin/products?error=' + encodeURIComponent(err.message));
-        return next();
+        return verifyCsrf(req, res, next);
     });
 };
 
 const editProductUploadMiddleware = (req, res, next) => {
-    productImageUpload.array('product_images', 25)(req, res, (err) => {
+    productImageUpload.array('product_images', 15)(req, res, (err) => {
         if (err) return res.redirect('/admin/products/edit/' + req.params.id + '?error=' + encodeURIComponent(err.message));
-        return next();
+        return verifyCsrf(req, res, next);
     });
 };
 
@@ -687,6 +702,9 @@ router.post('/profile/update', isAdmin, async (req, res) => {
 router.post('/profile/change-password', isAdmin, async (req, res) => {
     try {
         const { current_password, new_password, confirm_password } = req.body;
+        if (!new_password || String(new_password).length < 8) {
+            return res.redirect('/admin/profile?error=Password must be at least 8 characters');
+        }
         if (new_password !== confirm_password) {
             return res.redirect('/admin/profile?error=Passwords do not match');
         }
@@ -720,7 +738,7 @@ router.post('/products/add', isAdmin, addProductUploadMiddleware, async (req, re
         if (req.files && req.files.length > 0) {
             for (const file of req.files) {
                 const baseName = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-                const url = await processMediaFile(file, productUploadDir, baseName);
+                const url = await processMediaFile(file, productUploadDir, baseName, { maxWidth: 1000, maxHeight: 1000, quality: 88 });
                 uploadedImageUrls.push(url);
             }
         }
@@ -824,7 +842,7 @@ router.post('/products/edit/:id', isStaff, editProductUploadMiddleware, async (r
         if (req.files && req.files.length > 0) {
             for (const file of req.files) {
                 const baseName = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-                const url = await processMediaFile(file, productUploadDir, baseName);
+                const url = await processMediaFile(file, productUploadDir, baseName, { maxWidth: 1000, maxHeight: 1000, quality: 88 });
                 uploadedImageUrls.push(url);
             }
         }
@@ -1185,6 +1203,9 @@ router.get('/orders', isStaff, async (req, res) => {
 router.post('/orders/status/:id', isStaff, async (req, res) => {
     try {
         const { status, estimated_delivery_at, delivery_note } = req.body;
+        if (!VALID_ORDER_STATUSES.has(status)) {
+            return res.redirect('/admin/orders?error=Invalid order status');
+        }
         const eta = estimated_delivery_at && String(estimated_delivery_at).trim().length
             ? new Date(estimated_delivery_at)
             : null;
@@ -1243,7 +1264,8 @@ router.get('/orders/:id/delhivery-label', isStaff, async (req, res) => {
         }
         const slip = await getPackingSlip(orderRes.rows[0].awb_number);
         if (slip.html) {
-            res.setHeader('Content-Type', 'text/html');
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; img-src https: data:; style-src 'unsafe-inline';");
             return res.send(slip.html);
         }
         return res.redirect(`https://track.delhivery.com/api/p/packing_slip?wbns=${orderRes.rows[0].awb_number}`);
@@ -1426,6 +1448,7 @@ router.post('/staff/add', isAdmin, async (req, res) => {
     try {
         const { name, email, password, role } = req.body;
         if (!name || !email || !password) return res.redirect('/admin/users?error=Missing fields');
+        if (String(password).length < 8) return res.redirect('/admin/users?error=Password must be at least 8 characters');
 
         const newRole = role === 'admin' ? 'admin' : 'staff';
         const bcrypt = require('bcrypt');
@@ -1444,8 +1467,8 @@ router.post('/staff/add', isAdmin, async (req, res) => {
 router.post('/staff/password/:id', isAdmin, async (req, res) => {
     try {
         const { new_password, confirm_password } = req.body;
-        if (!new_password || new_password.length < 6) {
-            return res.redirect('/admin/users?error=Password must be at least 6 characters');
+        if (!new_password || String(new_password).length < 8) {
+            return res.redirect('/admin/users?error=Password must be at least 8 characters');
         }
         if (new_password !== confirm_password) {
             return res.redirect('/admin/users?error=Passwords do not match');
@@ -1574,7 +1597,7 @@ router.get('/banners', isAdmin, async (req, res) => {
 
 const bannerUploadDir = path.join(__dirname, '..', 'public', 'uploads', 'banners');
 
-router.post('/banners/add', isAdmin, productImageUpload.single('image_file'), async (req, res) => {
+router.post('/banners/add', isAdmin, productImageUpload.single('image_file'), verifyCsrf, async (req, res) => {
     try {
         const { title, subtitle, link, position } = req.body;
         let image = req.body.image;
@@ -1588,7 +1611,7 @@ router.post('/banners/add', isAdmin, productImageUpload.single('image_file'), as
     } catch (err) { res.redirect('/admin/banners?error=' + encodeURIComponent(err.message)); }
 });
 
-router.post('/banners/edit/:id', isAdmin, productImageUpload.single('image_file'), async (req, res) => {
+router.post('/banners/edit/:id', isAdmin, productImageUpload.single('image_file'), verifyCsrf, async (req, res) => {
     try {
         const { title, subtitle, link, position } = req.body;
         let image = req.body.image;
@@ -1692,8 +1715,8 @@ router.post('/settings/reset-password', isAdmin, async (req, res) => {
     try {
         const { target_user_id, new_password, confirm_password } = req.body;
         if (!target_user_id) return res.redirect('/admin/settings?error=Please select a user');
-        if (!new_password || new_password.length < 6) {
-            return res.redirect('/admin/settings?error=Password must be at least 6 characters');
+        if (!new_password || String(new_password).length < 8) {
+            return res.redirect('/admin/settings?error=Password must be at least 8 characters');
         }
         if (new_password !== confirm_password) {
             return res.redirect('/admin/settings?error=Passwords do not match');
@@ -1718,8 +1741,12 @@ router.post('/settings/reset-password', isAdmin, async (req, res) => {
 
 router.post('/settings', isAdmin, async (req, res) => {
     try {
-        const settingsData = { ...req.body };
-        delete settingsData._csrf; // If session CSRF is in body
+        const settingsData = {};
+        for (const [key, value] of Object.entries(req.body || {})) {
+            if (ALLOWED_SETTING_KEYS.has(key)) {
+                settingsData[key] = value;
+            }
+        }
 
         // Special handling for checkboxes which might be missing if unchecked
         const booleanFields = ['marquee_active', 'maintenance_mode'];
@@ -1737,6 +1764,9 @@ router.post('/settings', isAdmin, async (req, res) => {
         });
 
         await Promise.all(queries);
+        if (typeof req.app.locals.invalidateSettingsCache === 'function') {
+            req.app.locals.invalidateSettingsCache();
+        }
 
         await logActivity(req.session.user.id, "Updated Settings", { keys: Object.keys(settingsData) });
         res.redirect('/admin/settings?success=Configuration updated successfully');
@@ -1788,6 +1818,9 @@ router.get('/returns', isAdmin, async (req, res) => {
 router.post('/returns/status/:id', isAdmin, async (req, res) => {
     try {
         const { status } = req.body;
+        if (!VALID_RETURN_STATUSES.has(status)) {
+            return res.redirect('/admin/returns?error=Invalid return status');
+        }
         const existingReturn = await pool.query("SELECT status FROM returns WHERE id = $1", [req.params.id]);
         if (existingReturn.rows.length && (existingReturn.rows[0].status === 'Refunded' || existingReturn.rows[0].status === 'Rejected')) {
             return res.redirect('/admin/returns?error=Cannot update a terminal return status');
@@ -1928,7 +1961,7 @@ router.get('/popup-ads', isAdmin, async (req, res) => {
 
 const popupUploadDir = path.join(__dirname, '..', 'public', 'uploads', 'popups');
 
-router.post('/popup-ads/add', isAdmin, productImageUpload.single('image_file'), async (req, res) => {
+router.post('/popup-ads/add', isAdmin, productImageUpload.single('image_file'), verifyCsrf, async (req, res) => {
     try {
         const { title, target_url, is_active } = req.body;
         let image_url = req.body.image_url;
@@ -1950,7 +1983,7 @@ router.post('/popup-ads/add', isAdmin, productImageUpload.single('image_file'), 
     } catch (err) { res.redirect('/admin/popup-ads?error=' + encodeURIComponent(err.message)); }
 });
 
-router.post('/popup-ads/edit/:id', isAdmin, productImageUpload.single('image_file'), async (req, res) => {
+router.post('/popup-ads/edit/:id', isAdmin, productImageUpload.single('image_file'), verifyCsrf, async (req, res) => {
     try {
         const { title, target_url } = req.body;
         let image_url = req.body.image_url;

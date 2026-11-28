@@ -175,15 +175,7 @@
             const r = await fetch('/staff/api/search/suggestions?type=orders&q=' + encodeURIComponent(v));
             const data = await r.json();
             if(data && data.length > 0) {
-              resDiv.innerHTML = data.map(item => `
-                <div class="autocomplete-item" onclick="window.location.href='${item.url}'">
-                  ${item.image ? `<img src="${item.image}" onerror="this.src='/images/placeholder.png'">` : ''}
-                  <div>
-                    <span>${item.label}</span>
-                    ${item.sub ? `<small>${item.sub}</small>` : ''}
-                  </div>
-                </div>
-              `).join('');
+              window.renderAutocompleteItems(resDiv, data);
               resDiv.style.display = 'block';
             } else { resDiv.style.display = 'none'; }
           } catch(e){}

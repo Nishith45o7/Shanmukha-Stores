@@ -13,5 +13,7 @@ yarn-error.log*
 .vercel/
 coverage/
 .system_generated/
-.env*.local
+.env
+.env.*
+!.env.example
 whatsapp_auth/

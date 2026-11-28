@@ -16,13 +16,17 @@ const fs = require("fs");
 });
 require("dotenv").config();
 
-// Primary hardcoded fallback to Supabase credentials
-const SUPABASE_DB_URL = "postgresql://postgres.pvewycmtsioplsefcbwo:26047SIHvvit@aws-0-ap-northeast-2.pooler.supabase.com:6543/postgres?pgbouncer=true";
-const connectionString = process.env.DATABASE_URL || SUPABASE_DB_URL;
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) {
+  throw new Error("DATABASE_URL environment variable is required.");
+}
 
+const useSsl = process.env.DB_SSL !== "false";
 const poolConfig = {
-  connectionString: connectionString,
-  ssl: { rejectUnauthorized: false },
+  connectionString,
+  ssl: useSsl
+    ? { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED === "true" }
+    : false,
   connectionTimeoutMillis: 10000,
   idleTimeoutMillis: 30000,
   max: 10,

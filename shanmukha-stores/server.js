@@ -53,6 +53,7 @@ const crypto = require("crypto");
 
 const pool = require("./config/db");
 const attachUser = require("./middleware/authMiddleware");
+const { globalCsrfProtection } = require("./middleware/csrfMiddleware");
 
 // ROUTES
 const authRoutes = require("./routes/authRoutes");
@@ -351,7 +352,7 @@ app.set("trust proxy", 1);
 // GLOBAL RATE LIMITER
 // ============================================================
 const RATE_LIMIT_WINDOW_MS = Number(process.env.RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000;
-const RATE_LIMIT_MAX = Number(process.env.RATE_LIMIT_MAX) || (process.env.NODE_ENV === "production" ? 10000 : 100000);
+const RATE_LIMIT_MAX = Number(process.env.RATE_LIMIT_MAX) || (process.env.NODE_ENV === "production" ? 600 : 10000);
 
 const globalLimiter = rateLimit({
   windowMs: RATE_LIMIT_WINDOW_MS,
@@ -367,6 +368,14 @@ const globalLimiter = rateLimit({
 });
 app.use(globalLimiter);
 
+const imgOptimizeLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: "Too many image requests, please try again shortly.",
+});
+
 // ============================================================
 // STATIC ASSETS WITH AGGRESSIVE CACHING (Mounted early to bypass DB/session)
 // ============================================================
@@ -379,14 +388,18 @@ const publicDirs = [
 });
 
 // Next-Gen Dynamic Image Optimizer (Sharp AVIF/WebP with aspect retention)
-app.get("/img-optimize", async (req, res) => {
+app.get("/img-optimize", imgOptimizeLimiter, async (req, res) => {
   try {
     const { src, w, q = 80 } = req.query;
     if (!src) return res.status(400).send("Missing src parameter");
 
-    // Clean and validate relative path inside public directory
-    const cleanSrc = String(src).replace(/^(\.\.[\/\\])+/, "").replace(/^\/+/, "");
-    const safePath = path.join(__dirname, "public", cleanSrc);
+    // Clean and strictly confine relative path inside public directory
+    const cleanSrc = String(src).replace(/^\/+/, "");
+    const publicRoot = path.resolve(__dirname, "public");
+    const safePath = path.resolve(publicRoot, cleanSrc);
+    if (!safePath.startsWith(publicRoot + path.sep)) {
+      return res.status(400).send("Invalid image path");
+    }
 
     let inputSource = null;
     if (require("fs").existsSync(safePath)) {
@@ -474,7 +487,11 @@ app.use("/uploads", async (req, res, next) => {
     );
     if (result.rows.length > 0) {
       const file = result.rows[0];
-      res.setHeader("Content-Type", file.mime_type || "application/octet-stream");
+      const mime = file.mime_type || "application/octet-stream";
+      res.setHeader("Content-Type", mime);
+      if (mime.toLowerCase().includes("svg")) {
+        res.setHeader("Content-Security-Policy", "sandbox; default-src 'none';");
+      }
       res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
       if (req.method === "HEAD") return res.status(200).end();
       return res.send(file.data);
@@ -503,6 +520,11 @@ app.use(cookieParser());
 
 app.set("trust proxy", 1);
 
+const sessionSecret = process.env.SESSION_SECRET;
+if (!sessionSecret) {
+  throw new Error("SESSION_SECRET environment variable is required.");
+}
+
 app.use(
   session({
     store: new pgSession({
@@ -510,9 +532,9 @@ app.use(
       tableName: "user_sessions",
       errorLog: (err) => console.error("Session Store Error:", err.message),
     }),
-    secret: process.env.SESSION_SECRET || "shanmukha_super_secret_key_2026",
+    secret: sessionSecret,
     resave: false,
-    saveUninitialized: true,
+    saveUninitialized: false,
     proxy: true,
     cookie: {
       secure: "auto",
@@ -531,6 +553,8 @@ app.use((req, res, next) => {
   res.locals.googleClientId = process.env.GOOGLE_CLIENT_ID || "";
   next();
 });
+
+app.use(globalCsrfProtection);
 
 app.use(attachUser);
 

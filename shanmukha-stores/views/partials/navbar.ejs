@@ -4,6 +4,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>">
+    <script src="/js/csrf.js"></script>
     <title>
         <%= settings.seo_title || (typeof title !=='undefined' ? title : ((settings && settings.store_name &&
             String(settings.store_name).trim().length> 0) ? settings.store_name : 'Shanmukha Stores')) %>
@@ -393,7 +395,13 @@
                             const t = document.createElement('div');
                             const icons = { success: '✅', error: '❌', info: 'ℹ️', warning: '⚠️' };
                             t.className = `toast ${type}`;
-                            t.innerHTML = `<span class="toast-icon">${icons[type] || '💬'}</span><p>${msg}</p>`;
+                            const iconSpan = document.createElement('span');
+                            iconSpan.className = 'toast-icon';
+                            iconSpan.textContent = icons[type] || '💬';
+                            const p = document.createElement('p');
+                            p.textContent = String(msg ?? '');
+                            t.appendChild(iconSpan);
+                            t.appendChild(p);
                             c.appendChild(t);
                             setTimeout(() => {
                                 t.classList.add('removing');

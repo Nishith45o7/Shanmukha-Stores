@@ -170,7 +170,12 @@ router.post("/add/:productId", async (req, res) => {
   try {
     const productId = req.params.productId;
     const body = req.body || {};
-    const quantity = parseInt(body.quantity, 10) || 1;
+    const rawQty = body.quantity === undefined || body.quantity === "" ? 1 : Number(body.quantity);
+    if (!Number.isInteger(rawQty) || rawQty < 1 || rawQty > 100) {
+      if (wantsJson(req)) return res.status(400).json({ ok: false, error: "Quantity must be between 1 and 100" });
+      return res.redirect("/cart?error=Quantity must be between 1 and 100");
+    }
+    const quantity = rawQty;
     const couponCode = (body.coupon_code || "").trim().toUpperCase();
 
     // Check product exists and has stock
@@ -548,26 +553,37 @@ router.post("/sync-guest", async (req, res) => {
       );
       return res.json({ ok: true, count: parseInt(countRes.rows[0]?.count || 0) });
     } else {
-      // Guest: merge into session guestCart
+      // Guest: merge into session guestCart after validating products and stock
       req.session.guestCart = req.session.guestCart || [];
-      for (const item of rawItems) {
-        const pId = Number(item.product_id);
-        const qty = Number(item.quantity) || 1;
-        const weight = item.selected_weight || null;
-        if (!pId || qty <= 0) continue;
-
-        const existingIdx = req.session.guestCart.findIndex(
-          i => Number(i.product_id) === pId && (String(i.selected_weight || '') === String(weight || ''))
+      const candidateIds = [...new Set(rawItems.map(i => Number(i.product_id)).filter(id => Number.isInteger(id) && id > 0))];
+      if (candidateIds.length > 0) {
+        const productsRes = await pool.query(
+          "SELECT id, stock FROM products WHERE id = ANY($1::int[]) AND COALESCE(is_enabled, true) = true",
+          [candidateIds]
         );
-        if (existingIdx > -1) {
-          req.session.guestCart[existingIdx].quantity = Math.max(Number(req.session.guestCart[existingIdx].quantity) || 1, qty);
-        } else {
-          req.session.guestCart.push({
-            id: item.id || `g_${pId}_${Date.now()}`,
-            product_id: pId,
-            quantity: qty,
-            selected_weight: weight
-          });
+        const stockMap = new Map(productsRes.rows.map(r => [Number(r.id), Number(r.stock || 0)]));
+
+        for (const item of rawItems) {
+          const pId = Number(item.product_id);
+          const qty = parseInt(item.quantity, 10);
+          const weight = item.selected_weight || null;
+          const availStock = stockMap.get(pId) || 0;
+          if (!Number.isInteger(pId) || pId <= 0 || !Number.isInteger(qty) || qty < 1 || availStock <= 0) continue;
+          const clampedQty = Math.min(qty, availStock, 100);
+
+          const existingIdx = req.session.guestCart.findIndex(
+            i => Number(i.product_id) === pId && (String(i.selected_weight || '') === String(weight || ''))
+          );
+          if (existingIdx > -1) {
+            req.session.guestCart[existingIdx].quantity = Math.min(availStock, 100, Math.max(Number(req.session.guestCart[existingIdx].quantity) || 1, clampedQty));
+          } else {
+            req.session.guestCart.push({
+              id: `g_${pId}_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`,
+              product_id: pId,
+              quantity: clampedQty,
+              selected_weight: weight
+            });
+          }
         }
       }
       await saveSession(req);

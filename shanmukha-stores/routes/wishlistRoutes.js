@@ -7,6 +7,19 @@ const wantsJson = (req) => {
   return req.xhr || accept.includes("application/json");
 };
 
+const safeRedirectPath = (url, fallback = "/products") => {
+  if (typeof url !== "string") return fallback;
+  try {
+    const parsed = new URL(url, "http://localhost");
+    if (parsed.origin === "http://localhost" && parsed.pathname.startsWith("/") && !parsed.pathname.startsWith("//")) {
+      return parsed.pathname + parsed.search;
+    }
+  } catch (e) {
+    if (url.startsWith("/") && !url.startsWith("//")) return url;
+  }
+  return fallback;
+};
+
 /*
    =====================================
    GET USER WISHLIST
@@ -54,7 +67,7 @@ router.post("/toggle/:productId", async (req, res) => {
 
     const userId = req.session.user.id;
     const productId = req.params.productId;
-    const redirectBack = req.get('Referer') || '/products';
+    const redirectBack = safeRedirectPath(req.get('Referer'), '/products');
 
     const existing = await pool.query(
       `SELECT * FROM wishlist WHERE user_id = $1 AND product_id = $2`,

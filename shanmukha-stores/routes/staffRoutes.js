@@ -107,9 +107,15 @@ router.get("/orders", canAccessStaffPanel, async (req, res) => {
   }
 });
 
+const VALID_ORDER_STATUSES = new Set(["Pending", "Confirmed", "Processing", "Shipped", "Delivered", "Cancelled"]);
+const VALID_RETURN_STATUSES = new Set(["Pending", "Approved", "Rejected", "Refunded"]);
+
 router.post("/orders/status/:id", canAccessStaffPanel, async (req, res) => {
   try {
     const { status, estimated_delivery_at, delivery_note } = req.body;
+    if (!VALID_ORDER_STATUSES.has(status)) {
+      return res.redirect("/staff/orders?error=Invalid order status");
+    }
     const eta = estimated_delivery_at && String(estimated_delivery_at).trim().length
       ? new Date(estimated_delivery_at)
       : null;
@@ -167,6 +173,9 @@ router.get("/returns", canAccessStaffPanel, async (req, res) => {
 router.post("/returns/status/:id", canAccessStaffPanel, async (req, res) => {
   try {
     const { status } = req.body;
+    if (!VALID_RETURN_STATUSES.has(status)) {
+      return res.redirect("/staff/returns?error=Invalid return status");
+    }
     const existingReturn = await pool.query("SELECT status FROM returns WHERE id = $1", [req.params.id]);
     if (existingReturn.rows.length && (existingReturn.rows[0].status === 'Refunded' || existingReturn.rows[0].status === 'Rejected')) {
       return res.redirect("/staff/returns?error=Cannot update a terminal return status");

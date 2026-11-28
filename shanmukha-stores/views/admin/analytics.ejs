@@ -154,15 +154,15 @@
 
 <!-- Step 1: EJS dumps all server data into JS variables (no conditionals here) -->
 <script>
-  var revenueLabels  = <%- JSON.stringify(revenueByDay.map(r => r.day)) %>;
-  var revenueData    = <%- JSON.stringify(revenueByDay.map(r => Number(r.revenue || 0))) %>;
-  var statusLabels   = <%- JSON.stringify(ordersByStatus.map(s => s.status)) %>;
-  var statusData     = <%- JSON.stringify(ordersByStatus.map(s => parseInt(s.count))) %>;
-  var usersLabels    = <%- JSON.stringify(newUsersChart.map(u => u.day)) %>;
-  var usersData      = <%- JSON.stringify(newUsersChart.map(u => parseInt(u.users || 0))) %>;
-  var categoryLabels = <%- JSON.stringify(revenueByCategory.map(c => c.category)) %>;
-  var categoryData   = <%- JSON.stringify(revenueByCategory.map(c => Number(c.revenue || 0))) %>;
-  var statusBgColors = <%- JSON.stringify(ordersByStatus.map(s => ({'Pending':'#f39c12','Confirmed':'#3498db','Processing':'#9b59b6','Shipped':'#1abc9c','Delivered':'#2ecc71','Cancelled':'#e74c3c'}[s.status] || '#95a5a6'))) %>;
+  var revenueLabels  = <%- JSON.stringify(revenueByDay.map(r => r.day)).replace(/</g, '\\u003c') %>;
+  var revenueData    = <%- JSON.stringify(revenueByDay.map(r => Number(r.revenue || 0))).replace(/</g, '\\u003c') %>;
+  var statusLabels   = <%- JSON.stringify(ordersByStatus.map(s => s.status)).replace(/</g, '\\u003c') %>;
+  var statusData     = <%- JSON.stringify(ordersByStatus.map(s => parseInt(s.count))).replace(/</g, '\\u003c') %>;
+  var usersLabels    = <%- JSON.stringify(newUsersChart.map(u => u.day)).replace(/</g, '\\u003c') %>;
+  var usersData      = <%- JSON.stringify(newUsersChart.map(u => parseInt(u.users || 0))).replace(/</g, '\\u003c') %>;
+  var categoryLabels = <%- JSON.stringify(revenueByCategory.map(c => c.category)).replace(/</g, '\\u003c') %>;
+  var categoryData   = <%- JSON.stringify(revenueByCategory.map(c => Number(c.revenue || 0))).replace(/</g, '\\u003c') %>;
+  var statusBgColors = <%- JSON.stringify(ordersByStatus.map(s => ({'Pending':'#f39c12','Confirmed':'#3498db','Processing':'#9b59b6','Shipped':'#1abc9c','Delivered':'#2ecc71','Cancelled':'#e74c3c'}[s.status] || '#95a5a6'))).replace(/</g, '\\u003c') %>;
 </script>
 
 <!-- Step 2: Pure JS renders charts — zero EJS tags in this block -->

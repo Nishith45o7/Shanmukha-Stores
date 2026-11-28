@@ -4,6 +4,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="csrf-token" content="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>">
+  <script src="/js/csrf.js"></script>
   <title>
     <%= title %> - Shanmukha Admin
   </title>
@@ -1661,15 +1663,7 @@
                                     const r = await fetch(base + '/api/search/suggestions?type=all&q=' + encodeURIComponent(v));
                                     const data = await r.json();
                                     if(data && data.length > 0) {
-                                        resDiv.innerHTML = data.map(item => `
-                                            <div class="autocomplete-item" onclick="window.location.href='${item.url}'">
-                                                ${item.image ? `<img src="${item.image}" onerror="this.src='/images/placeholder.png'">` : ''}
-                                                <div>
-                                                    <span>${item.label}</span>
-                                                    ${item.sub ? `<small>${item.sub}</small>` : ''}
-                                                </div>
-                                            </div>
-                                        `).join('');
+                                        window.renderAutocompleteItems(resDiv, data);
                                         resDiv.style.display = 'block';
                                     } else {
                                         resDiv.innerHTML = '<div style="padding:12px;text-align:center;color:var(--text-muted);font-size:13px;">No results found</div>';
@@ -1708,7 +1702,7 @@
                       isClickable = true;
                     }
                   }
-                  %> <div class="notif-item <%= isClickable ? 'clickable' : '' %>" <%- isClickable ? `onclick="window.location.href='${link}'"` : '' %> style="position:relative; padding-right:40px; transition: opacity 0.2s ease;">
+                  %> <div class="notif-item <%= isClickable ? 'clickable' : '' %>" data-href="<%= isClickable ? link : '' %>" onclick="if(this.dataset.href){ window.location.href=this.dataset.href; }" style="position:relative; padding-right:40px; transition: opacity 0.2s ease;">
                     <h4>
                       <%=n.title %>
                     </h4>
