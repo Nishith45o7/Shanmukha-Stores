@@ -33,6 +33,8 @@ async function ensureRazorpaySchema(pool) {
   if (!razorpaySchemaReadyPromise) {
     razorpaySchemaReadyPromise = (async () => {
       const statements = [
+        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS transaction_id VARCHAR(255)",
+        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_status VARCHAR(50) DEFAULT 'pending'",
         "ALTER TABLE orders ADD COLUMN IF NOT EXISTS gateway_order_id VARCHAR(100)",
         "ALTER TABLE orders ADD COLUMN IF NOT EXISTS gateway_payment_id VARCHAR(100)",
         "ALTER TABLE orders ADD COLUMN IF NOT EXISTS gateway_signature VARCHAR(255)",

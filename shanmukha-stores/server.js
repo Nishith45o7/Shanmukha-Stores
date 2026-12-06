@@ -335,6 +335,8 @@ const ensureDatabaseSchema = async () => {
   await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_label_url TEXT");
   await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS delhivery_status VARCHAR(100)");
   await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS pickup_location VARCHAR(150) DEFAULT 'Shanmukha_Stores_Vijayawada'");
+  await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS transaction_id VARCHAR(255)");
+  await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_status VARCHAR(50) DEFAULT 'pending'");
   await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS gateway_order_id VARCHAR(100)");
   await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS gateway_payment_id VARCHAR(100)");
   await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS gateway_signature VARCHAR(255)");
