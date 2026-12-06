@@ -151,8 +151,20 @@
                     </div>
                     <div class="card-body">
                       <div class="payment-options">
+                        <% if (typeof razorpayEnabled !== 'undefined' && razorpayEnabled) { %>
+                          <label class="payment-option">
+                            <input type="radio" name="payment_method" value="razorpay" checked>
+                            <div class="payment-option-body">
+                              <span class="payment-icon" style="background:#072654;color:#fff;">PAY</span>
+                              <div>
+                                <strong>Pay Online (UPI / Cards / NetBanking)</strong>
+                                <p class="text-sm text-muted">Instant checkout via GPay, PhonePe, Paytm, Cards &amp; NetBanking</p>
+                              </div>
+                            </div>
+                          </label>
+                        <% } %>
                         <label class="payment-option">
-                          <input type="radio" name="payment_method" value="cod" checked>
+                          <input type="radio" name="payment_method" value="cod" <%= (typeof razorpayEnabled === 'undefined' || !razorpayEnabled) ? 'checked' : '' %>>
                           <div class="payment-option-body">
                             <span class="payment-icon">COD</span>
                             <div>
@@ -167,11 +179,17 @@
                             <span class="payment-icon wa-icon">&#128172;</span>
                             <div>
                               <strong>Pay through WhatsApp</strong>
-                              <p class="text-sm text-muted">Send order details & pay via WhatsApp</p>
+                              <p class="text-sm text-muted">Send order details &amp; pay via WhatsApp</p>
                             </div>
                           </div>
                         </label>
                       </div>
+
+                      <% if (typeof razorpayEnabled !== 'undefined' && razorpayEnabled) { %>
+                        <div class="razorpay-info-banner" id="razorpayInfoRow" style="display:none; margin-top:12px; padding:10px 14px; border-radius:10px; background:#f0f9ff; border:1px solid #bae6fd; font-size:13px; color:#0c4a6e;">
+                          🔒 <strong>100% Secure Razorpay Checkout:</strong> Your payment is verified server-side before confirming your order.
+                        </div>
+                      <% } %>
 
                       <div class="whatsapp-pay-row" id="whatsappPayRow" style="display:none;">
                         <div class="whatsapp-pay-info">
@@ -472,6 +490,10 @@
     }
     .close-btn:hover { background: #f0f0f0; }
   </style>
+
+  <% if (typeof razorpayEnabled !== 'undefined' && razorpayEnabled) { %>
+    <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+  <% } %>
 
   <script>
     function openAddAddressModal() {
@@ -815,7 +837,7 @@
       const now = new Date();
       const billNo = `PRE-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}-${now.getHours()}${now.getMinutes()}${now.getSeconds()}`;
       const selectedPayment = document.querySelector("input[name='payment_method']:checked")?.value || "cod";
-      const paymentLabel = selectedPayment === "cod" ? "Cash on Delivery" : selectedPayment === "whatsapp" ? "WhatsApp Pay" : selectedPayment.toUpperCase();
+      const paymentLabel = selectedPayment === "cod" ? "Cash on Delivery" : selectedPayment === "whatsapp" ? "WhatsApp Pay" : selectedPayment === "razorpay" ? "Online Payment (Razorpay)" : selectedPayment.toUpperCase();
       const addressText = selectedAddressText();
 
       const checkoutData = document.getElementById('checkout-data');
@@ -966,11 +988,119 @@
         return;
       }
 
+      if (selectedPayment === "razorpay") {
+        e.preventDefault();
+        startRazorpayCheckout();
+        return;
+      }
+
       const btn = document.getElementById("placeOrderBtn");
       if (btn) btn.dataset.submitting = "true";
       btn.disabled = true;
       btn.textContent = "Placing Order...";
     });
+
+    async function startRazorpayCheckout() {
+      const btn = document.getElementById("placeOrderBtn");
+      const originalHtml = btn ? btn.innerHTML : "";
+      const resetButton = () => {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = originalHtml;
+        }
+      };
+
+      if (typeof window.Razorpay !== "function") {
+        alert("Payment gateway script failed to load. Please refresh the page and try again.");
+        return;
+      }
+
+      try {
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = "Preparing Payment...";
+        }
+
+        const form = document.getElementById("checkoutForm");
+        const params = new URLSearchParams(new FormData(form));
+        const createRes = await fetch("/orders/razorpay/create", {
+          method: "POST",
+          headers: {
+            "Accept": "application/json",
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body: params.toString(),
+        });
+        const data = await createRes.json();
+
+        if (!createRes.ok || !data.ok) {
+          if (data && data.redirect) {
+            window.location.href = data.redirect;
+            return;
+          }
+          alert((data && data.error) || "Unable to start payment. Please try again.");
+          resetButton();
+          return;
+        }
+
+        const rzp = new window.Razorpay({
+          key: data.keyId,
+          amount: data.amount,
+          currency: data.currency || "INR",
+          name: data.storeName || "Shanmukha Stores",
+          description: `Order #${data.orderId}`,
+          order_id: data.razorpayOrderId,
+          prefill: data.prefill || {},
+          theme: { color: "#1c4a30" },
+          modal: {
+            ondismiss: function () {
+              resetButton();
+            },
+          },
+          handler: async function (response) {
+            try {
+              if (btn) btn.textContent = "Verifying Payment...";
+              const verifyRes = await fetch("/orders/razorpay/verify", {
+                method: "POST",
+                headers: {
+                  "Accept": "application/json",
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  orderId: data.orderId,
+                  razorpay_order_id: response.razorpay_order_id,
+                  razorpay_payment_id: response.razorpay_payment_id,
+                  razorpay_signature: response.razorpay_signature,
+                }),
+              });
+              const verifyData = await verifyRes.json();
+              if (verifyRes.ok && verifyData.ok) {
+                window.location.href = `/orders/success/${verifyData.orderId}`;
+              } else {
+                alert((verifyData && verifyData.error) || "Payment verification failed. Please contact support.");
+                resetButton();
+              }
+            } catch (verifyErr) {
+              console.error("Razorpay verify error:", verifyErr);
+              alert("Network error while verifying payment. Please check My Orders before retrying.");
+              resetButton();
+            }
+          },
+        });
+
+        rzp.on("payment.failed", function (resp) {
+          const reason = (resp && resp.error && resp.error.description) || "Payment was not completed.";
+          alert(reason);
+          resetButton();
+        });
+
+        rzp.open();
+      } catch (err) {
+        console.error("Razorpay checkout error:", err);
+        alert("Something went wrong while opening payment checkout. Please try again.");
+        resetButton();
+      }
+    }
 
     document.addEventListener("DOMContentLoaded", function () {
       const selected = document.querySelector("input[name='address_id']:checked");
@@ -978,6 +1108,7 @@
 
       const paymentRadios = document.querySelectorAll("input[name='payment_method']");
       const whatsappPayRow = document.getElementById("whatsappPayRow");
+      const razorpayInfoRow = document.getElementById("razorpayInfoRow");
       const whatsappPayBtn = document.getElementById("whatsappPayBtn");
       const placeOrderBtn = document.getElementById("placeOrderBtn");
 
@@ -985,10 +1116,20 @@
         const selectedPayment = document.querySelector("input[name='payment_method']:checked")?.value || "cod";
         if (selectedPayment === "whatsapp") {
           whatsappPayRow.style.display = "flex";
+          if (razorpayInfoRow) razorpayInfoRow.style.display = "none";
           placeOrderBtn.style.display = "none";
+        } else if (selectedPayment === "razorpay") {
+          whatsappPayRow.style.display = "none";
+          if (razorpayInfoRow) razorpayInfoRow.style.display = "block";
+          placeOrderBtn.style.display = "";
+          const labelSpan = placeOrderBtn.querySelector("span:first-child");
+          if (labelSpan) labelSpan.textContent = "Pay Securely Now";
         } else {
           whatsappPayRow.style.display = "none";
+          if (razorpayInfoRow) razorpayInfoRow.style.display = "none";
           placeOrderBtn.style.display = "";
+          const labelSpan = placeOrderBtn.querySelector("span:first-child");
+          if (labelSpan) labelSpan.textContent = "Confirm & Place Order";
         }
       };
 

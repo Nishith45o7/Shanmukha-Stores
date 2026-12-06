@@ -123,9 +123,12 @@ router.post("/orders/status/:id", canAccessStaffPanel, async (req, res) => {
       return res.redirect("/staff/orders?error=Invalid delivery date/time");
     }
 
-    const existingOrder = await pool.query("SELECT status FROM orders WHERE id = $1", [req.params.id]);
+    const existingOrder = await pool.query("SELECT status, payment_status FROM orders WHERE id = $1", [req.params.id]);
     if (existingOrder.rows.length && existingOrder.rows[0].status === 'Cancelled') {
       return res.redirect("/staff/orders?error=Cannot update a cancelled order");
+    }
+    if (existingOrder.rows.length && existingOrder.rows[0].status === 'Awaiting Payment' && status !== 'Cancelled' && existingOrder.rows[0].payment_status !== 'paid') {
+      return res.redirect("/staff/orders?error=Cannot advance an unpaid online order");
     }
 
     await pool.query(

@@ -22,12 +22,14 @@ app.use(
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", "'unsafe-inline'", "https://cdn.jsdelivr.net"],
+        scriptSrc: ["'self'", "'unsafe-inline'", "https://cdn.jsdelivr.net", "https://checkout.razorpay.com"],
         scriptSrcAttr: ["'unsafe-inline'"],
         styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
         fontSrc: ["'self'", "https://fonts.gstatic.com"],
         imgSrc: ["'self'", "data:", "blob:", "https:"],
-        connectSrc: ["'self'"],
+        connectSrc: ["'self'", "https://api.razorpay.com", "https://lumberjack.razorpay.com"],
+        frameSrc: ["'self'", "https://api.razorpay.com", "https://checkout.razorpay.com"],
+        formAction: ["'self'", "https://api.razorpay.com"],
       },
     },
     crossOriginEmbedderPolicy: false,
@@ -67,6 +69,7 @@ const profileRoutes = require("./routes/profileRoutes");
 const addressRoutes = require("./routes/addressRoutes");
 const notificationRoutes = require("./routes/notificationRoutes");
 const reviewRoutes = require("./routes/reviewRoutes");
+const webhookRoutes = require("./routes/webhookRoutes");
 
 const ensureDatabaseSchema = async () => {
   const statements = [
@@ -332,6 +335,12 @@ const ensureDatabaseSchema = async () => {
   await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_label_url TEXT");
   await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS delhivery_status VARCHAR(100)");
   await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS pickup_location VARCHAR(150) DEFAULT 'Shanmukha_Stores_Vijayawada'");
+  await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS gateway_order_id VARCHAR(100)");
+  await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS gateway_payment_id VARCHAR(100)");
+  await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS gateway_signature VARCHAR(255)");
+  await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMP");
+  await pool.query("CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_gateway_order_id ON orders (gateway_order_id) WHERE gateway_order_id IS NOT NULL");
+  await pool.query("CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_gateway_payment_id ON orders (gateway_payment_id) WHERE gateway_payment_id IS NOT NULL");
 
   await pool.query("ALTER TABLE cart_items DROP CONSTRAINT IF EXISTS cart_items_cart_id_product_id_key");
   try {
@@ -649,6 +658,7 @@ app.use("/profile", profileRoutes);
 app.use("/addresses", addressRoutes);
 app.use("/notifications", notificationRoutes);
 app.use("/products/:productId/reviews", reviewRoutes);
+app.use("/api/webhooks", webhookRoutes);
 
 // ============================================================
 // 404 ERROR PAGE

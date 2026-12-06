@@ -121,6 +121,20 @@
           <span class="row-label">Payment Method</span>
           <span class="payment-method-tag"><%= (order.payment_method || 'COD').toUpperCase() %></span>
         </div>
+        <% if (order.payment_method === 'razorpay') { %>
+          <div class="order-confirmation-row">
+            <span class="row-label">Payment Status</span>
+            <span class="status-pill status-<%= String(order.payment_status || 'pending').toLowerCase() %>">
+              <span class="status-dot"></span> <%= String(order.payment_status || 'pending').toUpperCase() %>
+            </span>
+          </div>
+          <% if (order.gateway_payment_id || order.transaction_id) { %>
+            <div class="order-confirmation-row">
+              <span class="row-label">Payment ID</span>
+              <code><%= order.gateway_payment_id || order.transaction_id %></code>
+            </div>
+          <% } %>
+        <% } %>
         <% if (order.addr_name) { %>
           <div class="order-confirmation-row delivery-row">
             <span class="row-label">Delivery Address</span>

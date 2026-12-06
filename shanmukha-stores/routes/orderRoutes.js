@@ -7,11 +7,28 @@ const PDFDocument = require("pdfkit");
 const { paymentCircuitBreaker, CircuitBreakerOpenError, TimeoutError } = require("../utils/circuitBreaker");
 const { generateUpiQrCode, DEFAULT_UPI_ID } = require("../utils/upiQrGenerator");
 const { saveSession } = require("../utils/cartService");
+const {
+  getRazorpayConfig,
+  ensureRazorpaySchema,
+  createRazorpayOrder,
+  fetchRazorpayPayment,
+  verifyCheckoutSignature,
+  finalizeRazorpayOrderPayment,
+  sendPostPaymentNotificationsAndEmail,
+} = require("../services/razorpayService");
 
 const router = express.Router();
 
+const wantsJson = (req) => {
+  const accept = req.get("accept") || "";
+  return req.xhr || accept.includes("application/json");
+};
+
 const requireAuth = async (req, res, next) => {
   if (!req.session || !req.session.user) {
+    if (wantsJson(req)) {
+      return res.status(401).json({ ok: false, error: "Please sign in to continue.", redirect: "/auth/login" });
+    }
     if (req.session) {
       req.session.returnTo = req.originalUrl || "/orders/checkout";
       await saveSession(req);
@@ -202,6 +219,7 @@ router.get("/checkout", requireAuth, async (req, res, next) => {
     }
 
     const total = Math.max(subtotal - couponDiscount, 0);
+    const rzpConfig = getRazorpayConfig();
 
     res.render("checkout", {
       title: "Checkout",
@@ -216,6 +234,8 @@ router.get("/checkout", requireAuth, async (req, res, next) => {
       totalItems: cartItems.reduce((sum, i) => sum + i.quantity, 0),
       addresses: addresses.rows,
       stockWarnings,
+      razorpayEnabled: rzpConfig.configured,
+      razorpayKeyId: rzpConfig.configured ? rzpConfig.keyId : "",
       error: req.query.error || null,
       success: req.query.success || null,
     });
@@ -572,6 +592,363 @@ router.post("/place-whatsapp", requireAuth, async (req, res) => {
 });
 
 // ============================================================
+// POST CREATE RAZORPAY ORDER (Server-computed amount, awaiting payment)
+// ============================================================
+router.post("/razorpay/create", requireAuth, async (req, res) => {
+  const rzpConfig = getRazorpayConfig();
+  if (!rzpConfig.configured) {
+    return res.status(503).json({ ok: false, error: "Online payments are not configured yet." });
+  }
+
+  let client;
+  let transactionCommitted = false;
+  try {
+    await ensureRazorpaySchema(pool);
+    client = await pool.connect();
+
+    const userId = req.session.user.id;
+    const { address_id, notes } = req.body || {};
+    const newAddressPayload = (req.body && req.body.new_address) || {
+      full_name: req.body && req.body.full_name,
+      phone: req.body && req.body.phone,
+      address_line: req.body && req.body.address_line,
+      city: req.body && req.body.city,
+      state: req.body && req.body.state,
+      pincode: req.body && req.body.pincode,
+    };
+
+    await client.query("BEGIN");
+
+    const cartResult = await client.query("SELECT * FROM carts WHERE user_id = $1", [userId]);
+    if (cartResult.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ ok: false, error: "Your cart is empty" });
+    }
+
+    const cart = cartResult.rows[0];
+    const itemsResult = await client.query(
+      `SELECT ci.product_id, ci.quantity, ci.selected_weight, p.category_id,
+              CASE
+                WHEN p.offer_active = true AND COALESCE(p.offer_percent, 0) > 0
+                THEN ROUND((p.price * (1 - COALESCE(p.offer_percent, 0) / 100.0))::numeric, 2)
+                ELSE p.price
+              END AS price,
+              p.name, p.stock, p.price_type
+       FROM cart_items ci
+       JOIN products p ON p.id = ci.product_id
+       WHERE ci.cart_id = $1
+         AND COALESCE(p.is_enabled, true) = true`,
+      [cart.id]
+    );
+
+    if (itemsResult.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ ok: false, error: "Your cart is empty" });
+    }
+
+    for (const item of itemsResult.rows) {
+      if (item.quantity > item.stock) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ ok: false, error: `"${item.name}" only has ${item.stock} units left.` });
+      }
+    }
+
+    let subtotalAmount = 0;
+    itemsResult.rows.forEach((item) => {
+      let price = Number(item.price);
+      if (item.price_type === "kg" && item.selected_weight) {
+        price = price * (parseWeightToKg(item.selected_weight) || 1);
+      }
+      subtotalAmount += price * item.quantity;
+    });
+
+    const couponCode = normalizeCouponCode(req.session.appliedCouponCode);
+    let appliedCoupon = null;
+    let couponDiscount = 0;
+    let totalAmount = subtotalAmount;
+    const couponValidationItems = itemsResult.rows.map((item) => {
+      let effectivePrice = Number(item.price || 0);
+      if (item.price_type === "kg" && item.selected_weight) {
+        effectivePrice = effectivePrice * (parseWeightToKg(item.selected_weight) || 1);
+      }
+      return {
+        product_id: item.product_id,
+        category_id: item.category_id,
+        subtotal: effectivePrice * Number(item.quantity || 0),
+        quantity: Number(item.quantity || 0),
+        price: effectivePrice,
+      };
+    });
+
+    if (couponCode) {
+      const couponState = await validateCouponForUser({
+        client,
+        code: couponCode,
+        subtotal: subtotalAmount,
+        userId,
+        cartItems: couponValidationItems,
+        lock: true,
+      });
+      if (!couponState.ok) {
+        await client.query("ROLLBACK");
+        req.session.appliedCouponCode = null;
+        return res.status(400).json({ ok: false, error: couponState.error || "Invalid or expired coupon." });
+      }
+      appliedCoupon = couponState.coupon;
+      couponDiscount = couponState.discount;
+      totalAmount = Math.max(subtotalAmount - couponDiscount, 0);
+    }
+
+    if (totalAmount < 1) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({
+        ok: false,
+        error: "Online payment requires a payable total of at least Rs 1. Please use Cash on Delivery.",
+      });
+    }
+
+    let finalAddressId = null;
+    let addressSnapshot = "";
+    let deliveryCity = "";
+
+    if (address_id && address_id !== "new") {
+      const addrResult = await client.query("SELECT * FROM addresses WHERE id = $1 AND user_id = $2", [address_id, userId]);
+      if (addrResult.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ ok: false, error: "Invalid address selected" });
+      }
+      const addr = addrResult.rows[0];
+      if (!addr.phone || !addr.full_name || !addr.address_line || !addr.city || !addr.state || !addr.pincode) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ ok: false, error: "Selected address is incomplete." });
+      }
+      finalAddressId = addr.id;
+      addressSnapshot = `${addr.full_name}, ${addr.address_line}, ${addr.city}, ${addr.state} - ${addr.pincode}`;
+      deliveryCity = String(addr.city || "").trim();
+    } else if (newAddressPayload && newAddressPayload.city) {
+      const { full_name, phone, address_line, city, state, pincode } = newAddressPayload;
+      const phoneClean = String(phone || "").replace(/\s+/g, "");
+      if (!full_name || !address_line || !city || !state || !pincode || !phoneClean) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ ok: false, error: "Please fill in all address fields including mobile number" });
+      }
+      if (!/^[0-9+\-()]{8,20}$/.test(phoneClean)) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ ok: false, error: "Please enter a valid mobile number" });
+      }
+      const newAddrResult = await client.query(
+        "INSERT INTO addresses (user_id, full_name, phone, address_line, city, state, pincode) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *",
+        [userId, full_name, phone || null, address_line, city, state, pincode]
+      );
+      const addr = newAddrResult.rows[0];
+      finalAddressId = addr.id;
+      addressSnapshot = `${addr.full_name}, ${addr.address_line}, ${addr.city}, ${addr.state} - ${addr.pincode}`;
+      deliveryCity = String(addr.city || city || "").trim();
+    } else {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ ok: false, error: "Please select or add a delivery address" });
+    }
+
+    const rules = getCityRules(deliveryCity);
+    if (subtotalAmount < rules.minAmount) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({
+        ok: false,
+        error: `Minimum order for ${rules.region} is Rs ${rules.minAmount}. Current order total is Rs ${Math.round(subtotalAmount)}.`,
+      });
+    }
+
+    const orderResult = await client.query(
+      `INSERT INTO orders
+       (user_id, subtotal_amount, coupon_id, coupon_code, coupon_discount, total_amount, status, address, city, address_id, address_snapshot, payment_method, payment_status, notes)
+       VALUES ($1,$2,$3,$4,$5,$6,'Awaiting Payment',$7,$8,$9,$10,'razorpay','pending',$11)
+       RETURNING *`,
+      [
+        userId,
+        subtotalAmount,
+        appliedCoupon ? appliedCoupon.id : null,
+        appliedCoupon ? appliedCoupon.code : null,
+        couponDiscount,
+        totalAmount,
+        addressSnapshot,
+        deliveryCity || null,
+        finalAddressId,
+        addressSnapshot,
+        notes || null,
+      ]
+    );
+    const order = orderResult.rows[0];
+
+    for (const item of itemsResult.rows) {
+      let finalPrice = Number(item.price);
+      if (item.price_type === "kg" && item.selected_weight) {
+        finalPrice = finalPrice * (parseWeightToKg(item.selected_weight) || 1);
+      }
+      await client.query(
+        "INSERT INTO order_items (order_id, product_id, quantity, price, selected_weight) VALUES ($1,$2,$3,$4,$5)",
+        [order.id, item.product_id, item.quantity, finalPrice, item.selected_weight || null]
+      );
+    }
+
+    const amountPaise = Math.round(totalAmount * 100);
+    const rzpOrder = await createRazorpayOrder({
+      amountPaise,
+      currency: "INR",
+      receipt: `order_${order.id}`,
+      notes: {
+        local_order_id: String(order.id),
+        user_id: String(userId),
+      },
+    });
+
+    await client.query(
+      "UPDATE orders SET gateway_order_id = $1 WHERE id = $2",
+      [rzpOrder.id, order.id]
+    );
+
+    const userRes = await client.query("SELECT full_name, email, phone FROM users WHERE id = $1", [userId]);
+    const userRow = userRes.rows[0] || {};
+
+    await client.query("COMMIT");
+    transactionCommitted = true;
+
+    return res.json({
+      ok: true,
+      keyId: rzpConfig.keyId,
+      orderId: order.id,
+      razorpayOrderId: rzpOrder.id,
+      amount: rzpOrder.amount,
+      currency: rzpOrder.currency || "INR",
+      storeName: (res.locals.settings && res.locals.settings.store_name) || "Shanmukha Stores",
+      prefill: {
+        name: userRow.full_name || "",
+        email: userRow.email && !String(userRow.email).endsWith("@shanmukha.local") ? userRow.email : "",
+        contact: userRow.phone || "",
+      },
+    });
+  } catch (err) {
+    if (client && !transactionCommitted) {
+      try { await client.query("ROLLBACK"); } catch (_e) {}
+    }
+    console.error("Razorpay create order error:", err.message);
+    const status = err && err.statusCode === 401 ? 401 : err && err.statusCode === 400 ? 400 : 500;
+    return res.status(status).json({
+      ok: false,
+      error:
+        status === 401
+          ? "Payment gateway authentication failed."
+          : status === 400
+            ? err.message
+            : "Unable to initiate online payment. Please try again.",
+    });
+  } finally {
+    if (client) client.release();
+  }
+});
+
+// ============================================================
+// POST VERIFY RAZORPAY PAYMENT (HMAC signature + server-side check)
+// ============================================================
+router.post("/razorpay/verify", requireAuth, async (req, res) => {
+  let client;
+  let transactionCommitted = false;
+  try {
+    const { orderId, razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body || {};
+    const parsedOrderId = parseInt(orderId, 10);
+    if (!Number.isInteger(parsedOrderId) || parsedOrderId <= 0 || !razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
+      return res.status(400).json({ ok: false, error: "Incomplete payment verification details." });
+    }
+
+    if (
+      !verifyCheckoutSignature({
+        razorpayOrderId: razorpay_order_id,
+        razorpayPaymentId: razorpay_payment_id,
+        razorpaySignature: razorpay_signature,
+      })
+    ) {
+      return res.status(400).json({ ok: false, error: "Invalid payment signature." });
+    }
+
+    await ensureRazorpaySchema(pool);
+
+    // Server-to-server sanity check against Razorpay Payment API
+    let verifiedAmountPaise = null;
+    try {
+      const paymentDetails = await fetchRazorpayPayment(razorpay_payment_id);
+      if (
+        !paymentDetails ||
+        paymentDetails.order_id !== razorpay_order_id ||
+        !["captured", "authorized"].includes(String(paymentDetails.status || "").toLowerCase())
+      ) {
+        return res.status(400).json({ ok: false, error: "Payment was not captured by Razorpay." });
+      }
+      verifiedAmountPaise = paymentDetails.amount;
+    } catch (fetchErr) {
+      console.warn("Razorpay payment fetch fallback (signature already verified):", fetchErr.message);
+    }
+
+    client = await pool.connect();
+    await client.query("BEGIN");
+
+    const ownerCheck = await client.query(
+      "SELECT id, user_id FROM orders WHERE id = $1 AND gateway_order_id = $2",
+      [parsedOrderId, razorpay_order_id]
+    );
+    if (ownerCheck.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ ok: false, error: "Order not found." });
+    }
+    if (ownerCheck.rows[0].user_id !== req.session.user.id) {
+      await client.query("ROLLBACK");
+      return res.status(403).json({ ok: false, error: "Unauthorized order access." });
+    }
+
+    const result = await finalizeRazorpayOrderPayment({
+      client,
+      orderId: parsedOrderId,
+      gatewayOrderId: razorpay_order_id,
+      paymentId: razorpay_payment_id,
+      signature: razorpay_signature,
+      amountPaise: verifiedAmountPaise,
+    });
+
+    if (!result.ok) {
+      await client.query("ROLLBACK");
+      return res.status(result.notFound ? 404 : 400).json({ ok: false, error: result.error });
+    }
+
+    await client.query("COMMIT");
+    transactionCommitted = true;
+
+    req.session.appliedCouponCode = null;
+    await saveSession(req);
+
+    if (!result.alreadyPaid) {
+      setImmediate(() => {
+        sendPostPaymentNotificationsAndEmail({
+          pool,
+          order: result.order,
+          items: result.items,
+        });
+      });
+    }
+
+    return res.json({ ok: true, orderId: result.order.id });
+  } catch (err) {
+    if (client && !transactionCommitted) {
+      try { await client.query("ROLLBACK"); } catch (_e) {}
+    }
+    console.error("Razorpay verify error:", err.message);
+    if (err.code === "INSUFFICIENT_STOCK") {
+      return res.status(409).json({ ok: false, error: err.message });
+    }
+    return res.status(500).json({ ok: false, error: "Payment verification failed. Contact support if amount was debited." });
+  } finally {
+    if (client) client.release();
+  }
+});
+
+// ============================================================
 // POST PLACE ORDER
 // ============================================================
 router.post("/place", requireAuth, async (req, res, next) => {
@@ -771,37 +1148,6 @@ router.post("/place", requireAuth, async (req, res, next) => {
       return res.redirect("/orders/checkout?error=Please select or add a delivery address");
     }
 
-    // -- Simulated External Payment API Check (with resilience) --
-    let paymentGatewayFailed = false;
-    let paymentFailureReason = "";
-
-    if (normalizedPaymentMethod === "upi" || normalizedPaymentMethod === "paypal") {
-      try {
-        await paymentCircuitBreaker.executeWithResilience(async () => {
-          await new Promise((resolve, reject) => {
-            if (process.env.NODE_ENV !== 'production' && notes && notes.includes('fail_payment')) {
-              setTimeout(() => reject(new Error('Simulated Payment API Failure')), 500);
-            } else if (process.env.NODE_ENV !== 'production' && notes && notes.includes('timeout_payment')) {
-              setTimeout(resolve, 10000); // 10s delay to trigger timeout
-            } else {
-              setTimeout(resolve, 200);
-            }
-          });
-        }, { timeout: 3000, retries: 1, retryDelayMs: 1000 });
-      } catch (err) {
-        paymentGatewayFailed = true;
-        if (err.name === 'CircuitBreakerOpenError') {
-           paymentFailureReason = "Payment gateway is experiencing delays.";
-        } else if (err.name === 'TimeoutError') {
-           paymentFailureReason = "Payment request timed out.";
-        } else {
-           paymentFailureReason = "Payment verification failed.";
-        }
-        console.warn(`Payment failed: ${paymentFailureReason}. Degrading to COD.`);
-        normalizedPaymentMethod = "cod";
-      }
-    }
-
     // -- Create order --
     const orderColsResult = await client.query(
       "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'orders'"
@@ -986,9 +1332,6 @@ router.post("/place", requireAuth, async (req, res, next) => {
     let finalSuccessUrl = "/orders/success/" + order.id;
     const queryParams = new URLSearchParams();
     if (sourceContext === "scanpay") queryParams.append("from", "scanpay");
-    if (paymentGatewayFailed) {
-      queryParams.append("warning", `${paymentFailureReason} We secured your order by converting it to Cash on Delivery (COD).`);
-    }
     const qStr = queryParams.toString();
     if (qStr) finalSuccessUrl += "?" + qStr;
 
@@ -1036,6 +1379,9 @@ router.get("/success/:id", requireAuth, async (req, res, next) => {
     if (orderResult.rows.length === 0) return res.redirect("/orders");
 
     const order = orderResult.rows[0];
+    if (order.payment_method === "razorpay" && order.payment_status !== "paid") {
+      return res.redirect(`/orders/${order.id}?error=${encodeURIComponent("Online payment has not been completed for this order.")}`);
+    }
 
     const items = await pool.query(
       `SELECT oi.quantity, oi.price, oi.selected_weight, p.name, p.image
@@ -1484,17 +1830,19 @@ router.post("/cancel/:id", requireAuth, async (req, res) => {
       return res.redirect(`/orders/${order.id}?error=Order cannot be cancelled at this stage`);
     }
 
-    // Restore stock
-    const items = await client.query(
-      "SELECT product_id, quantity FROM order_items WHERE order_id = $1",
-      [order.id]
-    );
-
-    for (const item of items.rows) {
-      await client.query(
-        "UPDATE products SET stock = stock + $1 WHERE id = $2",
-        [item.quantity, item.product_id]
+    // Restore stock only if stock was deducted (Awaiting Payment orders have not deducted stock yet)
+    if (order.status !== "Awaiting Payment") {
+      const items = await client.query(
+        "SELECT product_id, quantity FROM order_items WHERE order_id = $1",
+        [order.id]
       );
+
+      for (const item of items.rows) {
+        await client.query(
+          "UPDATE products SET stock = stock + $1 WHERE id = $2",
+          [item.quantity, item.product_id]
+        );
+      }
     }
 
     const orderColsResult = await client.query(
